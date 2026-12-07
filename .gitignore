@@ -1,0 +1,11 @@
+# 計測データと生成したページは位置と時刻の記録なので、リポジトリに入れない
+*.tsv
+*.err
+run.json
+meta.json
+timetable.json
+model.json
+index.html
+preview.html
+__pycache__/
+.DS_Store

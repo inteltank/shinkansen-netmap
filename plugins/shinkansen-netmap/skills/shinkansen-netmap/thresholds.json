@@ -1,0 +1,28 @@
+{
+  "slow_s": 1.0,
+  "probe_gap_s": 15,
+  "smooth_km": 2,
+  "window_min": 15,
+  "work": {
+    "llm": {"label": "LLM（Claude Code・Codex）", "outage_s": 20, "ul": 0.1, "dl": null,
+            "why": "毎回、会話の全文（数百 KB）を送り、応答をストリームで受ける。300KB を 30 秒以内に送れること"},
+    "cosense": {"label": "Cosense", "outage_s": 60, "ul": null, "dl": 0.2,
+                "why": "編集は常時接続で送り、切れても再接続で追いつく。ページ 1 枚（約 200KB）を 10 秒で読めること"},
+    "slack": {"label": "Slack", "outage_s": 30, "ul": 0.05, "dl": null,
+              "why": "メッセージは数 KB と軽く、切れても再接続で追いつく。1 通を 30 秒以内に送れること"},
+    "artifact": {"label": "Claude Artifact", "outage_s": 30, "ul": null, "dl": 0.12,
+                 "why": "約 420KB のページを 30 秒で読めること"}
+  },
+  "meeting": {
+    "levels": ["不可", "軽い Web・チャットまで", "音声会議", "ビデオ会議"],
+    "rules": {
+      "3": {"ul": 1.0, "dl": 1.3, "gap_s": 3, "rtt_ms": 200, "loss": 0.02},
+      "2": {"ul": 0.1, "dl": 0.1, "gap_s": 3, "rtt_ms": 300, "loss": 0.10},
+      "1": {"ul": 0.1, "dl": null, "gap_s": 30, "rtt_ms": null, "loss": null}
+    },
+    "sources": [
+      "Google Meet: ビデオは 1 人あたり平均で送信 1Mbps・受信 1.3Mbps、音声だけで約 100kbps。Google までの往復 300ms 以上で品質が下がる",
+      "Microsoft Teams: 音声 58〜76kbps。通話品質の目安は往復 200ms 未満・ロス 2% 未満"
+    ]
+  }
+}

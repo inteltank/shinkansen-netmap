@@ -1,0 +1,92 @@
+"""合成データだけで通るテスト。実行: python3 -m unittest discover -s scripts/tests（この skill のディレクトリで）"""
+import json, os, sys, tempfile, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from netmap_lib.common import epoch, load_thresholds, read_tsv  # noqa: E402
+from netmap_lib.model import Trip, km_levels, load_logs, minutes, outage_runs, ping_runs  # noqa: E402
+from netmap_lib.plan import timeline, windows  # noqa: E402
+from netmap_lib.prepare import simplify_ring  # noqa: E402
+
+DATE = "2026-01-05"
+ST_KM = {"東京": 0.0, "名古屋": 300.0, "京都": 400.0}
+
+
+def write(d, name, head, rows):
+    with open(os.path.join(d, name), "w") as f:
+        f.write(head + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
+
+
+class TestReading(unittest.TestCase):
+    def test_tab_written_as_text(self):
+        # zsh の print -r が区切りの \t を文字のまま書いた行も、本物のタブとして読む
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.tsv")
+            open(p, "w").write("a\\tb\tc\n1\\t2\t3\n")
+            self.assertEqual(read_tsv(p), [{"a": "1", "b": "2", "c": "3"}])
+
+
+class TestBasemap(unittest.TestCase):
+    def test_closed_ring_keeps_shape(self):
+        # 閉じた輪郭をそのまま Douglas-Peucker にかけると、始点と終点が同じ点なので全点が消える
+        ring = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]
+        self.assertGreaterEqual(len(simplify_ring(ring, 0.01)), 4)
+
+
+class TestModel(unittest.TestCase):
+    def setUp(self):
+        self.th = load_thresholds()
+        self.trip = Trip({"id": "a", "label": "テスト号", "date": DATE,
+                          "stops": [{"name": "東京", "dep": "10:00"}, {"name": "名古屋", "arr": "11:00"}]}, ST_KM, "s", None)
+
+    def test_ping_loss_across_minute_boundary(self):
+        t0 = epoch(DATE, "10:00:58")
+        pings = [{"t": t0 + i, "rtt": None if 0 < i < 4 else 50.0} for i in range(6)]
+        self.assertEqual([r[2] for r in ping_runs(pings)], [3])
+
+    def test_levels(self):
+        with tempfile.TemporaryDirectory() as d:
+            start = epoch(DATE, "10:00")
+            # 10:00〜10:30 は良好、10:30〜11:00 は 5 秒ごとに 1 回ずつ途切れる
+            write(d, "ping.tsv", "epoch\trtt_ms", [(start + i, "" if i >= 1800 and i % 5 == 0 else 80) for i in range(3600)])
+            write(d, "http.tsv", "epoch\texit\thttp\tdns_s\tconnect_s\ttls_s\tttfb_s\ttotal_s\tspeedtest",
+                  [(start + i, 0, 204, 0, 0, 0, 0, 0.3, 0) for i in range(0, 3600, 5)])
+            write(d, "speed.tsv", "dir\tstart_epoch\tend_epoch\texit\thttp\tbytes\ttotal_s\tBps",
+                  [r for i in range(0, 3600, 60) for r in (("dl", start + i, start + i + 5, 0, 200, 1000000, 4, 0),
+                                                           ("ul", start + i + 5, start + i + 9, 0, 200, 262144, 4.2, 0))])
+            L = load_logs([d])
+            mins = minutes(self.trip, L, self.th, outage_runs(L["probes"], 15), ping_runs(L["pings"]))
+            first, last = [m["lv"] for m in mins[:25]], [m["lv"] for m in mins[35:]]
+            self.assertEqual(set(first), {2})        # 下り 2Mbps・上り 0.5Mbps は音声会議まで。ビデオの上り 1.0Mbps に届かない
+            self.assertEqual(set(last), {1})         # ロス 20% で音声会議の条件を割る
+            km = km_levels(mins, 300, self.th["smooth_km"])
+            self.assertEqual(km[100], 2)
+            self.assertEqual(km[150], 1)              # 前後 2km の最悪値で、境目は低い方に寄る
+
+
+class TestPlan(unittest.TestCase):
+    def model(self):
+        meet_km = [{"k": k, "lv": 2 if k < 200 else 1, "n": 2} for k in range(401)]
+        return {"meet_km": meet_km, "profile": {"run": {"東京-名古屋": 100.0, "名古屋-京都": 30.0}, "dwell": {"名古屋": 2.0}}}
+
+    def stations(self, with_passing=False):
+        names = ["東京", "名古屋", "京都"] if not with_passing else ["東京", "静岡", "名古屋", "京都"]
+        km = {"静岡": 180.0, **ST_KM}
+        return [{"name": n, "km": km[n]} for n in names]
+
+    def test_windows_cut_and_level(self):
+        mins, scale = timeline(self.model(), self.stations(), "東京", "京都", 600, 732)
+        self.assertAlmostEqual(scale, 1.0)
+        w = windows(mins, 2, 15)
+        self.assertEqual(len(w), 1)
+        self.assertEqual((w[0]["from"], w[0]["s"]), ("東京", 600))
+        self.assertLess(w[0]["e"], 600 + 70)    # 200km より先は軽い Web・チャットまでなので枠が切れる
+
+    def test_passing_station_gets_no_dwell(self):
+        # 観測した便が止まっていない駅（静岡）では時間を配らない
+        a, _ = timeline(self.model(), self.stations(), "東京", "京都", 600, 732)
+        b, _ = timeline(self.model(), self.stations(True), "東京", "京都", 600, 732)
+        self.assertEqual([x["lv"] for x in a], [x["lv"] for x in b])
+
+
+if __name__ == "__main__":
+    unittest.main()

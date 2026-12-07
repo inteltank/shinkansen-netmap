@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""netmap: 新幹線の車内で通信を測り、会議できる時間帯を地図にする。macOS 専用（ping・caffeinate・curl を使う）"""
+import argparse, json, os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from netmap_lib.common import ActionError, CACHE, DATA_ROOT, fail, load_thresholds, out, trip_dir  # noqa: E402
+
+TIMETABLE_HELP = """
+timetable.json（便のフォルダに置く）の形式:
+  {"source": "時刻の出典",
+   "trips": [{"id": "out", "label": "のぞみ1号", "date": "YYYY-MM-DD", "car": "N700S",
+              "stops": [{"name": "東京", "dep": "06:00"},
+                        {"name": "品川", "arr": "06:07", "dep": "06:08"},
+                        {"name": "新大阪", "arr": "08:27"}]}]}
+  - 駅名は netmap prepare が出す線路の駅に合わせる。停車した駅だけを書く
+  - 遅れた時は actual_arr / actual_dep（HH:MM か HH:MM:SS）を足すと、そちらを使う
+"""
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="netmap", description=__doc__,
+                                 epilog=f"計測の置き場: {DATA_ROOT}（NETMAP_DATA で変えられる）／地図の材料: {CACHE}（NETMAP_CACHE）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("start", help="計測を裏で始める",
+                       description="ロガー一式（1 秒の ping・5 秒の疎通・1 分の速度・サービスへの疎通・作業の 1 操作の代わり・LLM の 1 往復の模擬）と caffeinate を起動する。"
+                                   "出力: 置き場・計測の種類・止まる時刻・1 時間あたりの通信量の目安")
+    p.add_argument("name", help="便のフォルダの名前（例: 2026-12-24-osaka）")
+    p.add_argument("--until", help="止める時刻 HH:MM。過ぎていたら翌日。省くと 12 時間後")
+    p.add_argument("--network", help="回線の名前。地図に出る（例: キャリア名とモバイルルーター・テザリング・車内 Wi-Fi の別）")
+    p.add_argument("--light", action="store_true", help="ping と疎通だけにする。1 時間あたり約 1MB")
+
+    p = sub.add_parser("status", help="計測の様子を見る",
+                       description="計測ごとの生死と最後の記録からの秒数、直近 10 分の ping のロスを出す。止まった計測があれば再開の仕方を出す")
+    p.add_argument("name", nargs="?", help="省くと最後に始めた便")
+
+    p = sub.add_parser("stop", help="計測を止める", description="run.json に記録した計測のプロセスだけを止める。何度呼んでも安全")
+    p.add_argument("name", nargs="?", help="省くと最後に始めた便")
+
+    sub.add_parser("prepare", help="地図の材料を取得する",
+                   description="国土数値情報 N02（線路と駅）・Natural Earth（陸地）・Leaflet の CSS を取得し、route.json と basemap.json を作る。途中で切れた取得は続きから")
+
+    p = sub.add_parser("build", help="地図のページを組み立てる", formatter_class=argparse.RawDescriptionHelpFormatter,
+                       description="便のフォルダのログと timetable.json から、地図のページ（単一の HTML）と model.json を作る。"
+                                   "出力: 便ごとの走行中の疎通・会議の段階ごとの分・作業の判定と、件数の検算" + TIMETABLE_HELP)
+    p.add_argument("names", nargs="+", help="使う便のフォルダの名前。複数を重ねられる")
+    p.add_argument("--out", required=True, help="HTML の出力先。model.json は同じフォルダに書く")
+    p.add_argument("--thresholds", help="判定の基準の JSON。省くと同梱の thresholds.json")
+
+    p = sub.add_parser("plan", help="列車と時刻から会議の枠を出す",
+                       description="model.json の km ごとの会議の段階を、指定の列車の各分に当てはめる。"
+                                   "出力: 15 分以上続く会議の枠（その中で会議を始められる最後の時刻つき）・段階ごとの分・伝える用の一文")
+    p.add_argument("--model", required=True, help="netmap build が書いた model.json")
+    p.add_argument("--from", dest="frm", required=True, help="乗車駅")
+    p.add_argument("--dep", required=True, help="発車 HH:MM")
+    p.add_argument("--to", required=True, help="降車駅")
+    p.add_argument("--arr", required=True, help="到着 HH:MM")
+
+    p = sub.add_parser("_probe")   # runner が起動する内部用
+    p.add_argument("kind")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--until", type=float, required=True)
+
+    a = ap.parse_args()
+    try:
+        if a.cmd == "_probe":
+            from netmap_lib.probes import RUN
+            RUN[a.kind](a.dir, a.until)
+        elif a.cmd in ("start", "status", "stop"):
+            from netmap_lib import runner
+            name = getattr(a, "name", None) or runner.latest()
+            if not name:
+                raise ActionError("計測の様子を見る", "まだ計測を始めた便が無い", ["netmap start <名前> で始める"])
+            if a.cmd == "start":
+                runner.start(name, a.until, a.network, a.light)
+            else:
+                getattr(runner, a.cmd)(name)
+        elif a.cmd == "prepare":
+            from netmap_lib.prepare import prepare
+            prepare()
+        elif a.cmd == "build":
+            cmd_build(a)
+        elif a.cmd == "plan":
+            cmd_plan(a)
+    except ActionError as e:
+        fail(e)
+
+
+def cmd_build(a):
+    from netmap_lib.model import build_model
+    from netmap_lib.page import build_page
+    th = load_thresholds(a.thresholds)
+    route = json.load(open(os.path.join(CACHE, "route.json"))) if os.path.exists(os.path.join(CACHE, "route.json")) else None
+    if not route:
+        raise ActionError("地図のページを組み立てる", "線路の材料が無い", ["netmap prepare で取得する"])
+    dirs = [trip_dir(n) for n in a.names]
+    model = build_model(dirs, route, th)
+    build_page(model, th, a.out)
+    json.dump({**model, "stations": route["stations"], "th": th}, open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "model.json"), "w"), ensure_ascii=False)
+    lv = th["meeting"]["levels"]
+    for t in model["trips"]:
+        c, p = t["meet_count"], t["probes"]
+        out(f"{t['label']}（{t['date']}）: 観測 {t['observed'] or 'なし'}・乗車時間の {t['coverage']:.0%}")
+        out(f"  走行中の疎通 {p['n']} 回中 不通 {p['fail']}・遅い {p['slow']}・停車中 {p['dwell_n']} 回")
+        out(f"  会議の段階（走行中 {t['work']['minutes']} 分）: " + "・".join(f"{lv[int(k)]} {v}" for k, v in c.items() if k != "None") + f"・判定できず {c['None']}")
+        out(f"  検算: 1km ごとの回数の合計 {sum(b['n'] for b in t['bins'])} = 走行中の疎通 {p['n']}")
+        if not model["ping_from"]:
+            out("  注意: 1 秒の ping が無い。音声会議以上は確かめられないので「軽い Web・チャットまで」として数えている")
+    out(f"書いた: {a.out}")
+
+
+def cmd_plan(a):
+    from netmap_lib.plan import hm, plan
+    m = json.load(open(a.model, encoding="utf-8"))
+    th = m["th"]
+    r = plan(m, m["stations"], th["meeting"]["levels"], a.frm, a.dep, a.to, a.arr, th["window_min"])
+    lv, n = th["meeting"]["levels"], len(r["mins"])
+    out(f"{a.frm} {a.dep} → {a.to} {a.arr}（{n} 分、観測した便との所要の比 {r['scale']:.2f}）")
+    if r["windows"]:
+        for w in r["windows"]:
+            out(f"  {hm(w['s'])}〜{hm(w['e'])} {lv[w['L']]}・{w['from']}〜{w['to']}・{w['e'] - w['s']} 分・"
+                f"{'複数の便で観測' if w['min_n'] >= 2 else '1 便だけの観測'}・{th['window_min']} 分の会議の開始は {hm(w['e'] - th['window_min'])} まで")
+    else:
+        out(f"  {th['window_min']} 分以上続けて会議できる時間帯は無い")
+    c = r["count"]
+    out("  分の内訳: " + "・".join(f"{lv[k]} {c[k]}" for k in (3, 2, 1, 0)) + f"・データ無し {c[None]}")
+    out(f"  根拠: {'・'.join(m['dates'])} の {m['n_trips']} 便の観測（回線: {'・'.join(m['networks']) or '未記録'}）")
+
+
+if __name__ == "__main__":
+    main()
