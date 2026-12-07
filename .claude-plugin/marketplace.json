@@ -1,0 +1,25 @@
+{
+  "name": "shinkansen-netmap",
+  "owner": {
+    "name": "inteltank"
+  },
+  "metadata": {
+    "description": "Measure connectivity on the Shinkansen and map when online meetings are feasible",
+    "version": "0.1.0",
+    "pluginRoot": "./plugins"
+  },
+  "plugins": [
+    {
+      "name": "shinkansen-netmap",
+      "source": "./plugins/shinkansen-netmap",
+      "description": "新幹線の車内で通信を測り、移動中のどの時間帯なら会議できるかを、観測の根拠と不確かさを添えて地図にする。",
+      "version": "0.1.0",
+      "author": {
+        "name": "inteltank"
+      },
+      "repository": "https://github.com/inteltank/shinkansen-netmap",
+      "license": "MIT",
+      "keywords": ["shinkansen", "network", "meeting", "map"]
+    }
+  ]
+}

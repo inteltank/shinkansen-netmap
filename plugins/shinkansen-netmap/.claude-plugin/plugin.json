@@ -1,0 +1,9 @@
+{
+  "name": "shinkansen-netmap",
+  "description": "新幹線の車内で通信を測り、移動中のどの時間帯なら会議できるかを、観測の根拠と不確かさを添えて地図にする。計測・組み立て・会議の枠の算出を行う CLI と、その使い方の手順書を含む。macOS で計測する。",
+  "author": {
+    "name": "inteltank"
+  },
+  "repository": "https://github.com/inteltank/shinkansen-netmap",
+  "license": "MIT"
+}

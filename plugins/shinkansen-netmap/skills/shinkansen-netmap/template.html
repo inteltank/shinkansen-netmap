@@ -1,0 +1,440 @@
+<title>新幹線 車内通信マップ</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700&family=Noto+Sans+JP:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>/*__LEAFLET_CSS__*/</style>
+<style>
+/* 構成: 会議できる時間帯 → 便ごとの要約 → 作業が止まらないか → 地図 → 時間（距離）で見る帯 → 長く切れた所 → 駅間 → 測り方。ライトモード固定 */
+:root {
+  --bg: #f5f6f4; --paper: #ffffff; --ink: #1c2330; --muted: #5d6676; --line: #d9dde3;
+  --accent: #1f5fae; --sea: #e3eaf1; --land: #fbfbf8; --coast: #c3ccd6;
+  --video: #14684a; --ok: #2f9a68; --slow: #e3a21a; --fail: #d0443a; --nodata: #b8bec8;
+  --t0: #1f5fae; --t1: #8a4fb3; --t2: #b5651d; --t3: #2b8a8a; --t4: #8a2b4f; --t5: #4f6b2b;
+  --font-head: "Zen Kaku Gothic New", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  --font-body: "Noto Sans JP", "Hiragino Sans", "Yu Gothic", sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); line-height: 1.6; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 20px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 22px; }
+h1, h2, h3 { font-family: var(--font-head); text-wrap: balance; margin: 0; }
+h1 { font-size: 1.6rem; letter-spacing: .02em; } h2 { font-size: 1.1rem; } h3 { font-size: 1rem; }
+.sub { color: var(--muted); font-size: .9rem; margin: 4px 0 0; overflow-wrap: anywhere; }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.card h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.meta { color: var(--muted); font-size: .8rem; }
+.kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.kpi .v { font-family: var(--font-num); font-size: 1.25rem; font-weight: 600; }
+.kpi .l { font-size: .72rem; color: var(--muted); letter-spacing: .04em; }
+.kpi .d { font-size: .72rem; color: var(--muted); font-family: var(--font-num); }
+.pending { color: var(--muted); font-size: .9rem; margin: 0; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--paper); }
+.seg button { font: inherit; font-size: .9rem; border: 0; background: transparent; color: var(--ink); padding: 6px 14px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.seg button:focus-visible, .chip:focus-visible, .mform select:focus-visible, .mform input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: .8rem; color: var(--muted); }
+.legend span, .legend label { display: inline-flex; align-items: center; gap: 5px; }
+.sw { width: 18px; height: 5px; border-radius: 3px; display: inline-block; }
+.lv3 { background: var(--video); } .lv2 { background: var(--ok); } .lv1 { background: var(--slow); } .lv0 { background: var(--fail); } .lvn { background: var(--nodata); }
+.mform { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; font-size: .9rem; }
+.mform label { display: inline-flex; align-items: center; gap: 6px; }
+.mform select, .mform input { font: inherit; font-family: var(--font-num); padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }
+.presets { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.chip { font: inherit; font-size: .8rem; border: 1px solid var(--line); background: var(--paper); color: var(--accent); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.band { display: flex; height: 34px; border-radius: 6px; overflow: hidden; cursor: pointer; }
+.band i { flex: 1 1 0; min-width: 0; display: block; }
+.band i.one { opacity: .45; }
+.band i.sel { outline: 2px solid var(--ink); outline-offset: -2px; position: relative; z-index: 1; }
+.axis { position: relative; height: 34px; font-size: .72rem; }
+.axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; top: 0; color: var(--ink); font-weight: 500; }
+.axis span.lo { top: 15px; }
+.ends { display: flex; justify-content: space-between; font-family: var(--font-num); font-size: .78rem; color: var(--muted); }
+.win { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; align-items: baseline; }
+.win .when { font-family: var(--font-num); font-weight: 600; white-space: nowrap; }
+.pill { display: inline-block; font-size: .72rem; padding: 1px 8px; border-radius: 999px; color: #fff; font-weight: 500; white-space: nowrap; }
+.say { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font-size: .9rem; display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
+.say p { margin: 0; min-width: 0; }
+.wrow { display: grid; grid-template-columns: minmax(7em, 11em) minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: .85rem; }
+.wbar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); }
+.wbar i { display: block; height: 100%; }
+#map { height: min(62vh, 520px); min-height: 320px; border-radius: 10px; border: 1px solid var(--line); background: var(--sea); }
+.leaflet-container { font-family: var(--font-body); background: var(--sea); }
+.leaflet-tooltip.st { background: transparent; border: 0; box-shadow: none; color: var(--ink); font-size: 11px; font-weight: 700;
+  text-shadow: 0 0 3px var(--paper), 0 0 3px var(--paper); padding: 0; }
+.leaflet-tooltip.st::before { display: none; }
+.scroll { overflow-x: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.scroll svg { display: block; }
+svg text { font-family: var(--font-body); fill: var(--muted); }
+svg .lab { font-size: 11px; fill: var(--ink); font-weight: 500; }
+svg .tick { font-family: var(--font-num); font-size: 10px; }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); font-size: .75rem; }
+td:first-child, th:first-child { text-align: left; }
+td .bad { color: var(--fail); font-weight: 600; }
+.runs { margin: 0; padding-left: 1.2em; font-size: .9rem; display: flex; flex-direction: column; gap: 2px; }
+.notes { font-size: .82rem; color: var(--muted); display: flex; flex-direction: column; gap: 4px; max-width: 72ch; overflow-wrap: anywhere; }
+.notes p { margin: 0; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header><h1 id="title">新幹線 車内通信マップ</h1><p class="sub" id="sub"></p></header>
+
+  <section>
+    <h2>会議できる時間帯</h2>
+    <p class="sub" id="meet-sub"></p>
+    <form class="mform" onsubmit="return false">
+      <label>乗車 <select id="m-from"></select></label>
+      <label>発車 <input type="time" id="m-dep" required></label>
+      <label>降車 <select id="m-to"></select></label>
+      <label>到着 <input type="time" id="m-arr" required></label>
+      <span class="presets" id="presets"></span>
+    </form>
+    <div class="card" id="m-result"></div>
+  </section>
+
+  <section aria-label="便ごとの要約"><div class="cards" id="cards"></div></section>
+
+  <section>
+    <h2>作業が止まらないか</h2>
+    <p class="sub">走っている間を 1 分ごとに区切り、下の基準を満たした分を「できた」と数えています。基準が当たっているかは、LLM は模擬の通信、Cosense・Slack・Artifact は実際の取得の成否と突き合わせています。</p>
+    <div class="cards" id="work"></div>
+    <div class="scroll"><table id="needs"></table></div>
+    <div class="scroll"><table id="steps"></table></div>
+  </section>
+
+  <section>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="地図に出す便" id="trip-btns"></div>
+      <div class="seg" role="group" aria-label="地図の塗り分け" id="mode-btns"></div>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div id="map" role="region" aria-label="線路の地図"></div>
+  </section>
+
+  <section>
+    <div class="bar"><h2 id="strip-title">時間で見る</h2>
+      <div class="seg" role="group" aria-label="横軸"><button id="x-time" type="button" aria-pressed="true">時間</button><button id="x-km" type="button" aria-pressed="false">東京からの距離</button></div>
+    </div>
+    <p class="sub" id="strip-sub"></p>
+    <div class="scroll"><svg id="strip" role="img" aria-label="疎通と速度の帯"></svg></div>
+  </section>
+
+  <section><h2>長く切れていた所</h2><div class="cards" id="runs"></div></section>
+  <section><h2>駅間ごと</h2><div class="scroll"><table id="segs"></table></div></section>
+  <section class="notes" id="notes"></section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const D = /*__DATA__*/null;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { lv3: css('--video'), lv2: css('--ok'), lv1: css('--slow'), lv0: css('--fail'), ok: css('--ok'), slow: css('--slow'), fail: css('--fail'),
+  nodata: css('--nodata'), ink: css('--ink'), muted: css('--muted'), land: css('--land'), coast: css('--coast'), line: css('--line'), paper: css('--paper') };
+const TC = i => css('--t' + (i % 6));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const R = D.route, KM = R.km, TOTAL = KM[KM.length - 1], TH = D.th, LVN = TH.meeting.levels, WIN = TH.window_min;
+const pct = (a, b) => b ? (100 * a / b).toFixed(0) + '%' : '–';
+const fmt = (x, d = 1) => x == null ? '–' : x.toFixed(d);
+const has = t => t.probes.n + t.probes.dwell_n > 0 || t.mins.length > 0;   // ping だけで判定できた便も計測ありとする
+const secOf = s => { const [h, m, x] = s.split(':').map(Number); return h * 3600 + m * 60 + (x || 0); };
+const evid = n => n >= 2 ? `${n} 便で観測` : '1 便だけの観測';
+
+function status(b) {
+  if (!b || !b.n) return 'nodata';
+  const f = b.fail / b.n;
+  return f >= .5 ? 'fail' : (f >= .1 || b.slow / b.n >= .3) ? 'slow' : 'ok';
+}
+function idxAt(k) { let lo = 0, hi = KM.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; KM[m] < k ? lo = m + 1 : hi = m; } return lo; }
+function ptAt(k) { const i = Math.max(1, idxAt(k)), a = R.coords[i - 1], b = R.coords[i], s = (k - KM[i - 1]) / ((KM[i] - KM[i - 1]) || 1); return [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]; }
+function slice(k0, k1) { const o = [ptAt(k0)]; for (let i = idxAt(k0); i < KM.length && KM[i] < k1; i++) if (KM[i] > k0) o.push(R.coords[i]); o.push(ptAt(Math.min(k1, TOTAL))); return o; }
+
+/* 見出し */
+if (D.title) { document.getElementById('title').textContent = D.title; document.title = D.title; }
+document.getElementById('sub').textContent = `${D.all_dates.join('・')}　${D.trips.map(t => `${t.label}（${t.stops[0].name} ${t.stops[0].dep}→${t.stops.at(-1).name} ${t.stops.at(-1).arr}）`).join('／')}　回線: ${D.all_networks.join('・') || '未記録'}　更新 ${D.generated}`;
+document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻を入れると、どの時間帯なら会議できそうかを出します。${D.dates.join('・')} に ${D.networks.join('・') || '記録の無い回線'} で観測した ${D.n_trips} 便を、東京からの距離で当てはめたものです。薄い色は 1 便だけの観測です。別の日・別の便・別の回線には参考として使ってください。`;
+
+/* 会議できる時間帯（plan.py と同じ計算） */
+(function () {
+  const ST = R.stations, names = ST.map(s => s.name), kmOf = Object.fromEntries(ST.map(s => [s.name, s.km]));
+  const MK = Object.fromEntries(D.meet_km.map(m => [m.k, m]));
+  const toMin = s => { if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(s || '')) return NaN; const [h, m, x] = s.split(':').map(Number); return h * 60 + m + (x || 0) / 60; };   // HH:MM か HH:MM:SS
+  const hm = m => { m = Math.floor(m + 1e-9); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+  const fill = (id, v) => { document.getElementById(id).innerHTML = names.map(n => `<option${n === v ? ' selected' : ''}>${esc(n)}</option>`).join(''); };
+  const setTrip = t => { const a = t.stops[0], b = t.stops.at(-1); fill('m-from', a.name); fill('m-to', b.name);
+    document.getElementById('m-dep').value = a.dep; document.getElementById('m-arr').value = b.arr; run(); };
+  document.getElementById('presets').innerHTML = D.trips.map((t, i) => `<button type="button" class="chip" data-i="${i}">${esc(t.label)}の時刻</button>`).join('');
+  document.getElementById('presets').onclick = e => { const b = e.target.closest('[data-i]'); if (b) setTrip(D.trips[+b.dataset.i]); };
+
+  function timeline(from, to, dep, arr) {
+    const i = names.indexOf(from), j = names.indexOf(to), dir = j > i ? 1 : -1, all = [];
+    for (let k = i; k !== j + dir; k += dir) all.push(names[k]);
+    // 途中の駅は、観測した便が止まった駅だけを停車駅として扱う（plan.py と同じ）
+    const path = [all[0], ...all.slice(1, -1).filter(s => s in D.profile.dwell), all.at(-1)];
+    const legs = [];
+    for (let k = 0; k < path.length - 1; k++) {
+      const a = path[k], b = path[k + 1], key = [a, b].sort((x, y) => kmOf[x] - kmOf[y]).join('-');
+      legs.push({ a, b, run: D.profile.run[key] ?? Math.abs(kmOf[b] - kmOf[a]) / 3.8, dwell: k < path.length - 2 ? (D.profile.dwell[b] ?? 1) : 0 });
+    }
+    // 足す順序と丸めを plan.py とそろえる
+    const scale = (arr - dep) / legs.reduce((s, l) => s + l.run + l.dwell, 0), runs = [], dwells = [], mins = [], q = x => Math.round(x * 1e6) / 1e6;
+    let t = dep;
+    legs.forEach(l => { const r = l.run * scale, w = l.dwell * scale;
+      runs.push([q(t), q(t + r), kmOf[l.a], kmOf[l.b], `${l.a}〜${l.b}`]); t += r;
+      if (w > 0) { dwells.push([q(t), q(t + w), l.b]); t += w; } });
+    const at = x => { for (const [a0, a1, k0, k1, sec] of runs) if (a0 <= x && x <= a1) return [k0 + (k1 - k0) * (x - a0) / (a1 - a0), sec];
+      const r = x > runs.at(-1)[1] ? runs.at(-1) : runs[0]; return [x > runs.at(-1)[1] ? r[3] : r[2], r[4]]; };
+    for (let m = Math.ceil(dep); m < Math.ceil(arr); m++) {
+      const lo = m, hi = Math.min(m + 1, arr);   // 最後の分は到着で終わる（plan.py と同じ）
+      const d = dwells.find(([s0, s1]) => s0 < hi && s1 > lo);
+      // 停車と少しでも重なる分はデータ無し。走行中の 1 分は、その 1 分に走る範囲の km の最も悪い段階をとり、観測の無い km があればデータ無し
+      if (d) { mins.push({ m, end: hi, km: kmOf[d[2]], sec: `${d[2]} 停車中`, stop: d[2], lv: null, n: 0 }); continue; }
+      const [kl, sec] = at(lo), [kh] = at(hi), es = [];
+      for (let k = Math.floor(Math.min(kl, kh)); k <= Math.floor(Math.max(kl, kh)); k++) es.push(MK[k]);
+      const ok = es.every(e => e);
+      mins.push({ m, end: hi, km: at((lo + hi) / 2)[0], sec, stop: null, lv: ok ? Math.min(...es.map(e => e.lv)) : null, n: ok ? Math.min(...es.map(e => e.n)) : 0 });
+    }
+    return { mins, scale };
+  }
+  function windows(mins, L) {
+    const head = x => x.stop || x.sec.split('〜')[0], tail = x => x.stop || x.sec.split('〜')[1], out = [];
+    let run = [];
+    const flush = () => { if (run.length && run.at(-1).end - run[0].m >= WIN)
+      out.push({ s: run[0].m, e: run.at(-1).end, from: head(run[0]), to: tail(run.at(-1)), min_n: Math.min(...run.map(x => x.n)), L }); run = []; };
+    mins.forEach(x => { if (x.lv != null && x.lv >= L) run.push(x); else flush(); });
+    flush();
+    return out;
+  }
+  function run() {
+    const from = document.getElementById('m-from').value, to = document.getElementById('m-to').value;
+    const dv = document.getElementById('m-dep').value, av = document.getElementById('m-arr').value, res = document.getElementById('m-result');
+    if (!dv || !av || from === to || isNaN(toMin(dv)) || isNaN(toMin(av)) || toMin(av) <= toMin(dv)) { res.innerHTML = '<p class="pending">乗車駅と降車駅を別にして、到着を発車より後にしてください。</p>'; return; }
+    const { mins, scale } = timeline(from, to, toMin(dv), toMin(av));
+    const video = windows(mins, 3), W = [...video, ...windows(mins, 2).filter(w => !video.some(v => v.s <= w.s && v.e >= w.e))].sort((a, b) => a.s - b.s);
+    const n = mins.length, cnt = l => mins.filter(x => x.lv === l).length, nd = mins.filter(x => x.lv == null).length;
+    const line = w => `${hm(w.s)}〜${hm(w.e)}（${w.from}〜${w.to}）は${LVN[w.L]}の候補です（${evid(w.min_n)}。${WIN} 分の会議なら ${hm(w.s)}〜${hm(w.e - WIN)} に始められます）`;
+    // 枠の外の時間は、段階ごとの分をそのまま言う。不可やデータ無しの時間を「軽い Web・チャットまで」と言い換えないため
+    const rest = mins.filter(x => !W.some(w => w.s <= x.m && x.m < w.e)), rc = l => rest.filter(x => x.lv === l).length;
+    const restTxt = [[3, `${LVN[3]}（${WIN} 分に満たない）`], [2, `${LVN[2]}（${WIN} 分に満たない）`], [1, LVN[1]], [0, LVN[0]], [null, 'データ無し']].filter(([l]) => rc(l)).map(([l, name]) => `${name} ${rc(l)} 分`).join('・');
+    const say = `${from} ${dv} → ${to} ${av} の新幹線: ` + (W.length ? W.map(line).join('。') + '。' : `${WIN} 分以上続けて会議できる時間帯は見込めません。`) + (restTxt ? `枠の外は ${restTxt} です。` : '') + `（${D.dates.join('・')} の ${D.n_trips} 便の観測から。回線: ${D.networks.join('・') || '未記録'}）`;
+    let lastSt = -99, alt = false;
+    const axis = mins.map((x, i) => { if (!x.stop || (i > 0 && mins[i - 1].stop === x.stop)) return '';
+      const lo = i - lastSt < n * .09 ? (alt = !alt) : (alt = false); lastSt = i;
+      return `<span class="${lo ? 'lo' : ''}" style="left:${(100 * (i + .5) / n).toFixed(2)}%">${esc(x.stop)}</span>`; }).join('');
+    res.innerHTML = `<h3>乗車中の会議の見込み</h3>
+      <div class="ends"><span>${esc(from)} ${dv}</span><span>${esc(to)} ${av}</span></div>
+      <div class="band" id="m-band" role="img" aria-label="乗車中の 1 分ごとの会議の段階">${mins.map((x, i) => `<i data-i="${i}" class="${x.lv == null ? 'lvn' : 'lv' + x.lv}${x.n === 1 ? ' one' : ''}"></i>`).join('')}</div>
+      <div class="axis">${axis}</div>
+      <div id="m-detail" class="meta">帯を押すと、その時刻の位置と段階が出ます。</div>
+      <div class="legend">${[3, 2, 1, 0].map(l => `<span><i class="sw lv${l}"></i>${LVN[l]}</span>`).join('')}<span><i class="sw lvn"></i>データ無し</span><span>薄い色＝1 便だけの観測</span></div>
+      <h3>会議できる枠（${WIN} 分以上続く所）</h3>
+      ${W.length ? `<div class="win">${W.map(w => `<span class="when">${hm(w.s)}〜${hm(w.e)}</span><span><span class="pill lv${w.L}">${LVN[w.L]}</span> ${esc(w.from)}〜${esc(w.to)}・${w.e - w.s} 分・${evid(w.min_n)}・${WIN} 分の会議の開始は ${hm(w.e - WIN)} まで</span>`).join('')}</div>` : `<p class="pending">${WIN} 分以上続けて会議できる時間帯はありません。</p>`}
+      <div class="meta">乗車 ${n} 分のうち ${[3, 2, 1, 0].map(l => `${LVN[l]} ${cnt(l)}`).join('・')}・データ無し ${nd} 分。観測した便との所要の比 ${scale.toFixed(2)}（1 から離れるほど位置の推定が粗くなります）。</div>
+      <div class="say"><p id="say">${esc(say)}</p><button type="button" class="chip" id="copy">文をコピー</button></div>`;
+    document.getElementById('copy').onclick = e => navigator.clipboard.writeText(say).then(() => e.target.textContent = 'コピーしました')
+      .catch(() => { const r = document.createRange(); r.selectNodeContents(document.getElementById('say')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); e.target.textContent = '選択しました。コピーしてください'; });
+    const band = document.getElementById('m-band');
+    band.onclick = e => { const c = e.target.closest('i[data-i]'); if (!c) return;
+      band.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); c.classList.add('sel');
+      const x = mins[+c.dataset.i];
+      document.getElementById('m-detail').innerHTML = `<b class="num">${hm(x.m)}</b>　${esc(x.sec)}（東京から約 ${Math.round(x.km)} km）　<span class="pill ${x.lv == null ? 'lvn' : 'lv' + x.lv}">${x.lv == null ? 'データ無し' : LVN[x.lv]}</span>　${x.n ? evid(x.n) : ''}`; };
+  }
+  ['m-from', 'm-to', 'm-dep', 'm-arr'].forEach(id => document.getElementById(id).addEventListener('change', run));
+  setTrip(D.trips[0]);
+})();
+
+/* 便ごとの要約 */
+document.getElementById('cards').innerHTML = D.trips.map((t, i) => {
+  const head = `<h3><i class="dot" style="background:${TC(i)}"></i>${esc(t.label)}<span class="meta">${esc(t.date)}・${esc(t.car)}${t.observed ? `・観測 ${t.observed[0].slice(0, 5)}〜${t.observed[1].slice(0, 5)}（乗車時間の ${pct(t.coverage, 1)}）` : ''}</span></h3>` + (t.exclude ? `<p class="meta" style="color:var(--fail)">会議できる時間帯の判定から外した便: ${esc(t.exclude)}</p>` : '');
+  if (!has(t)) return `<div class="card">${head}<p class="pending">この便の計測はまだありません。</p></div>`;
+  const p = t.probes, s = t.speed, lr = t.runs[0];
+  return `<div class="card">${head}<div class="kpis">
+    <div class="kpi"><div class="l">走行中の不通</div><div class="v">${pct(p.fail, p.n)}</div><div class="d">${p.fail} / ${p.n} 回</div></div>
+    <div class="kpi"><div class="l">下りの中央値</div><div class="v">${fmt(s.dl_med)}<small> Mbps</small></div><div class="d">n=${s.dl_n}・上り ${fmt(s.ul_med)}</div></div>
+    <div class="kpi"><div class="l">最長の不通</div><div class="v">${lr ? (lr.dur_s / 60).toFixed(1) : 0}<small> 分</small></div><div class="d">${lr ? lr.from.slice(0, 5) + '〜 ' + lr.km0.toFixed(0) + 'km付近' : '–'}</div></div></div>
+    <div class="meta">応答が ${TH.slow_s} 秒を超えた「遅い」は ${p.slow} 回。停車中は ${p.dwell_n} 回中 ${p.dwell_fail} 回が不通（別に数えています）。回線: ${esc(t.network || '未記録')}</div></div>`;
+}).join('');
+
+/* 作業が止まらないか */
+(function () {
+  const keys = Object.keys(TH.work);
+  document.getElementById('work').innerHTML = D.trips.map((t, i) => {
+    const w = t.work, head = `<h3><i class="dot" style="background:${TC(i)}"></i>${esc(t.label)}<span class="meta">走行中 ${w.minutes} 分</span></h3>`;
+    if (!w.minutes) return `<div class="card">${head}<p class="pending">この便の計測はまだありません。</p></div>`;
+    const bars = keys.map(k => { const s = w.share[k], n = w.minutes, seg = (v, c) => v ? `<i style="width:${100 * v / n}%;background:var(--${c})"></i>` : '';
+      return `<div class="wrow"><div>${esc(TH.work[k].label)}</div><div class="wbar">${seg(s.ok, 'ok')}${seg(s.ng, 'fail')}${seg(s.unknown, 'nodata')}</div><div class="num">${pct(s.ok, n)} <small>${s.ok}/${n} 分</small></div></div>`; }).join('');
+    const sim = w.sim.n ? `LLM の模擬（${w.sim.from.slice(0, 5)}〜）: ${w.sim.n} 回中 ${w.sim.ok} 回成功。300KB の送信は中央値 ${fmt(w.sim.up_med)} 秒。判定と模擬が両方ある ${w.check.n} 分のうち ${w.check.agree} 分で一致。` : 'LLM の模擬はありません。';
+    const real = Object.entries(w.real).filter(([, r]) => r.n).map(([k, r]) => `${esc(TH.work[k].label)} ${r.agree}/${r.n} 分で一致`).join('、');
+    return `<div class="card">${head}${bars}<div class="meta">${sim}</div>${real ? `<div class="meta">実際の取得との突き合わせ: ${real}</div>` : ''}</div>`;
+  }).join('');
+  document.getElementById('needs').innerHTML = `<thead><tr><th>サービス</th><th>続けて切れても良い長さ</th><th>上り</th><th>下り</th><th style="text-align:left">理由</th></tr></thead><tbody>` +
+    keys.map(k => { const n = TH.work[k]; return `<tr><td>${esc(n.label)}</td><td class="num">${n.outage_s} 秒未満</td><td class="num">${n.ul ? n.ul + ' Mbps 以上' : '–'}</td><td class="num">${n.dl ? n.dl + ' Mbps 以上' : '–'}</td><td style="text-align:left;white-space:normal;min-width:16em">${esc(n.why)}</td></tr>`; }).join('') + '</tbody>';
+  const tr = D.trips.filter(t => t.work.minutes);
+  document.getElementById('steps').innerHTML = `<thead><tr><th>続けて切れる長さが</th>${tr.map(t => `<th>${esc(t.label)}</th>`).join('')}</tr></thead><tbody>` +
+    (tr.length ? tr[0].work.steps.map((s, i) => `<tr><td>${s.s} 秒未満で済んだ分</td>${tr.map(t => `<td class="num">${pct(t.work.steps[i].ok, t.work.minutes)} <small>${t.work.steps[i].ok}/${t.work.minutes}</small></td>`).join('')}</tr>`).join('') : '') + '</tbody>';
+})();
+
+/* 地図 */
+const map = L.map('map', { zoomSnap: .25, preferCanvas: true });
+map.attributionControl.setPrefix(false);
+map.attributionControl.addAttribution('陸地: Natural Earth / 線路: 国土数値情報（国土交通省）を加工 / Leaflet');
+L.polygon(D.basemap, { color: C.coast, weight: 1, fillColor: C.land, fillOpacity: 1, interactive: false }).addTo(map);
+L.polyline(R.coords, { color: C.nodata, weight: 4, opacity: .7, interactive: false }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+R.stations.forEach(s => L.circleMarker([s.lat, s.lon], { radius: 4, color: C.ink, weight: 1.5, fillColor: C.paper, fillOpacity: 1 })
+  .bindTooltip(s.name, { permanent: true, direction: 'top', className: 'st', offset: [0, -4] }).addTo(map));
+map.fitBounds(L.latLngBounds(R.coords), { padding: [16, 16] });
+const MODES = [['net', '疎通'], ['meet', '会議'], ...Object.entries(TH.work).map(([k, v]) => [k, v.label.split('（')[0]])];
+let curTrip = 0, mode = 'net';
+const VC = { ok: 'ok', ng: 'fail', unknown: 'nodata' }, VL = { ok: '作業できた', ng: '止まった', unknown: '判定できず' };
+document.getElementById('trip-btns').innerHTML = D.trips.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="${i === 0}">${esc(t.label)}</button>`).join('');
+document.getElementById('mode-btns').innerHTML = MODES.map(([k, l]) => `<button type="button" data-m="${k}" aria-pressed="${k === 'net'}">${esc(l)}</button>`).join('');
+document.getElementById('trip-btns').onclick = e => { const b = e.target.closest('[data-i]'); if (b) { curTrip = +b.dataset.i; draw(); } };
+document.getElementById('mode-btns').onclick = e => { const b = e.target.closest('[data-m]'); if (b) { mode = b.dataset.m; draw(); } };
+function legend() {
+  const L_ = { net: [['ok', '良好'], ['slow', '遅い・時々切れる'], ['fail', '半分以上が不通'], ['nodata', 'データ無し']],
+    meet: [3, 2, 1, 0].map(l => ['lv' + l, LVN[l]]) };
+  const items = L_[mode] || [['ok', '作業できた'], ['fail', '止まった'], ['nodata', '判定できず']];
+  return items.map(([c, l]) => `<span><i class="sw" style="background:${C[c]}"></i>${esc(l)}</span>`).join('') + (mode === 'meet' ? '<span>薄い線＝1 便だけの観測（全便を合わせた表示）</span>' : '');
+}
+function draw() {
+  layer.clearLayers();
+  document.querySelectorAll('#trip-btns button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === curTrip)));
+  document.querySelectorAll('#mode-btns button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.m === mode)));
+  document.getElementById('legend').innerHTML = legend();
+  const t = D.trips[curTrip];
+  if (mode === 'meet') {
+    D.meet_km.forEach(m => L.polyline(slice(m.k, m.k + 1), { color: C['lv' + m.lv], weight: 7, opacity: m.n >= 2 ? .95 : .4 })
+      .bindPopup(`<b>東京から ${m.k}〜${m.k + 1} km</b><br>${LVN[m.lv]}（${evid(m.n)}）`).addTo(layer));
+  } else if (mode === 'net') {
+    t.bins.forEach(b => L.polyline(slice(b.k, b.k + 1), { color: C[status(b)], weight: 7, opacity: .95 })
+      .bindPopup(`<b>東京から ${b.k}〜${b.k + 1} km</b><br>疎通 ${b.n} 回中 不通 ${b.fail}・遅い ${b.slow}<br>成功時の応答 中央値 ${fmt(b.med, 2)} 秒`).addTo(layer));
+  } else {
+    t.mins.forEach(m => { const v = m.v[mode];
+      L.polyline(slice(m.k0, Math.max(m.k1, m.k0 + .2)), { color: C[VC[v]], weight: 7, opacity: .95 })
+        .bindPopup(`<b>${m.t.slice(0, 5)} の 1 分</b><br>${esc(TH.work[mode].label)}: ${VL[v]}<br>この分にかかる不通 ${m.outage} 秒・下り ${fmt(m.dl, 2)} / 上り ${fmt(m.ul, 2)} Mbps`).addTo(layer); });
+  }
+}
+draw();
+
+/* 時間で見る・距離で見る */
+const ns = 'http://www.w3.org/2000/svg';
+function svgInit(W, H) { const svg = document.getElementById('strip'); svg.innerHTML = ''; svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('width', W); svg.setAttribute('height', H);
+  return (n, a, txt) => { const e = document.createElementNS(ns, n); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; svg.appendChild(e); return e; }; }
+function speedPanel(el, top, x, L0, W, R0) {
+  const spH = 130, all = D.trips.flatMap(t => t.speed_pts.map(p => p.m)).sort((a, b) => a - b);
+  const p95 = all.length ? all[Math.floor(all.length * .95)] : 5, ymax = Math.max(2, Math.ceil(p95 / 2) * 2), y = m => top + spH - spH * Math.min(m, ymax) / ymax;
+  for (let v = 0; v <= ymax; v += ymax / 4) { el('line', { x1: L0, x2: W - R0, y1: y(v), y2: y(v), stroke: C.line, 'stroke-dasharray': v ? '2 3' : '' }); el('text', { x: L0 - 8, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, v.toFixed(v % 1 ? 1 : 0)); }
+  el('text', { x: 4, y: top + 8, class: 'tick' }, 'Mbps');
+  D.trips.forEach((t, i) => t.speed_pts.forEach(p => { const c = el('circle', { cx: x(t, p), cy: y(p.m), r: 3, fill: p.d === 'dl' ? TC(i) : C.paper, stroke: TC(i), 'stroke-width': 1.3 });
+    c.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${p.t} ${p.d === 'dl' ? '下り' : '上り'} ${p.m.toFixed(2)} Mbps` })); }));
+  return spH;
+}
+/* 往復の遅延: 1 分ごとの ping の中央値。会議の基準の線を引き、点に揺らぎとロスを添える。測っていない分で線を切る */
+const RTT_H = 110;
+function rttPanel(el, top, x, L0, W, R0) {
+  const r = TH.meeting.rules, all = D.trips.flatMap(t => t.mins.map(m => m.rtt).filter(v => v != null)).sort((a, b) => a - b);
+  const p95 = all.length ? all[Math.floor(all.length * .95)] : 400, ymax = Math.max(400, Math.ceil(p95 / 200) * 200);
+  const y = v => top + RTT_H - RTT_H * Math.min(v, ymax) / ymax;
+  el('text', { x: 4, y: top + 8, class: 'tick' }, 'ms');
+  for (let v = 0; v <= ymax; v += ymax / 4) { el('line', { x1: L0, x2: W - R0, y1: y(v), y2: y(v), stroke: C.line, 'stroke-dasharray': v ? '2 3' : '' }); el('text', { x: L0 - 8, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, v); }
+  [[3, r[3].rtt_ms], [2, r[2].rtt_ms]].forEach(([l, v]) => { el('line', { x1: L0, x2: W - R0, y1: y(v), y2: y(v), stroke: C['lv' + l], 'stroke-width': 1.2 });
+    // 2 本の基準の線は近いので、音声会議の文字は線の上、ビデオ会議の文字は線の下に置く
+    el('text', { x: W - R0 - 4, y: l === 3 ? y(v) + 11 : y(v) - 3, 'text-anchor': 'end', class: 'tick', style: `fill:${C['lv' + l]}` }, `${LVN[l]}の基準 ${v}ms 未満`); });
+  D.trips.forEach((t, i) => {
+    let seg = [];
+    const flush = () => { if (seg.length > 1) el('polyline', { points: seg.join(' '), fill: 'none', stroke: TC(i), 'stroke-width': 1.3, opacity: .8 }); seg = []; };
+    t.mins.forEach((m, j) => { if (m.rtt == null || (j && (t.mins[j - 1].rtt == null || secOf(m.t) - secOf(t.mins[j - 1].t) > 90))) flush(); if (m.rtt == null) return;
+      const px = x(t, m), py = y(m.rtt); seg.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+      const c = el('circle', { cx: px, cy: py, r: 2.2, fill: TC(i) });
+      c.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${m.t.slice(0, 5)} 遅延の中央値 ${Math.round(m.rtt)}ms・揺らぎ ${m.jit == null ? '–' : m.jit + 'ms'}・ロス ${Math.round(m.loss * 100)}%` })); });
+    flush();
+  });
+}
+function drawTime() {
+  const W = 1100, L0 = 112, R0 = 16, rowH = 16, blk = 44, top = 8;
+  const dur = t => (secOf(t.window[1]) - secOf(t.window[0])) / 60, maxD = Math.max(...D.trips.map(dur));
+  const xm = m => L0 + (W - L0 - R0) * m / maxD, ms = (t, s) => (secOf(s) - secOf(t.window[0])) / 60;
+  const spTop = top + D.trips.length * blk + 12, rtTop = spTop + 130 + 24, H = rtTop + RTT_H + 30, el = svgInit(W, H);
+  D.trips.forEach((t, i) => {
+    const y0 = top + i * blk, y = y0 + 20;
+    el('text', { x: L0 - 8, y: y + rowH - 4, 'text-anchor': 'end', class: 'lab', style: `fill:${TC(i)}` }, t.label.slice(0, 8));
+    el('rect', { x: xm(0), y, width: xm(dur(t)) - xm(0), height: rowH, fill: C.nodata, opacity: .35 });
+    let lastX = -1e9;
+    t.stops.forEach((s, j) => { const tt = s.arr || s.dep, xx = xm(ms(t, tt + ':00'));
+      if (s.arr && s.dep && s.arr !== s.dep) el('rect', { x: xx, y, width: Math.max(xm(ms(t, s.dep + ':00')) - xx, 1), height: rowH, fill: C.line });
+      el('line', { x1: xx, x2: xx, y1: y0 + 13, y2: y + rowH, stroke: C.muted, 'stroke-width': .8 });
+      if (xx - lastX < 80 && j !== t.stops.length - 1) return;   // 「駅名 時刻」は約 70px あるので、近い駅は名前を省く
+      el('text', { x: xx, y: y0 + 10, 'text-anchor': j === t.stops.length - 1 ? 'end' : j === 0 ? 'start' : 'middle', class: 'tick' }, `${s.name} ${tt}`); lastX = xx; });
+    t.mins.forEach(m => { const mm = ms(t, m.t), r = el('rect', { x: xm(mm), y, width: Math.max(xm(mm + 1) - xm(mm), 1), height: rowH, fill: C[status({ n: m.n, fail: m.fail, slow: 0 })] });
+      r.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${m.t.slice(0, 5)} 疎通 ${m.n} 回中 不通 ${m.fail}・この分にかかる不通 ${m.outage} 秒` })); });
+  });
+  speedPanel(el, spTop, (t, p) => xm(ms(t, p.t)), L0, W, R0);
+  rttPanel(el, rtTop, (t, m) => xm(ms(t, m.t) + .5), L0, W, R0);
+  for (let m = 0; m <= maxD; m += 30) el('text', { x: xm(m), y: H - 8, 'text-anchor': 'middle', class: 'tick' }, `+${m}分`);
+}
+function drawKm() {
+  const W = 1100, L0 = 112, R0 = 16, rowH = 16, top = 24, x = k => L0 + (W - L0 - R0) * k / TOTAL;
+  const spTop = top + D.trips.length * (rowH + 8) + 14, rtTop = spTop + 130 + 24, H = rtTop + RTT_H + 30, el = svgInit(W, H);
+  let lastX = -1e9;
+  R.stations.forEach((s, i) => { el('line', { x1: x(s.km), x2: x(s.km), y1: 14, y2: spTop + 130, stroke: C.line });
+    const end = i === R.stations.length - 1; if (!end && x(s.km) - lastX < 40) return;
+    el('text', { x: x(s.km), y: 11, 'text-anchor': end ? 'end' : 'middle', class: 'lab' }, s.name); lastX = x(s.km); });
+  D.trips.forEach((t, i) => { const y = top + i * (rowH + 8);
+    el('text', { x: L0 - 8, y: y + rowH - 4, 'text-anchor': 'end', class: 'lab', style: `fill:${TC(i)}` }, t.label.slice(0, 8));
+    el('rect', { x: x(0), y, width: x(TOTAL) - x(0), height: rowH, fill: C.nodata, opacity: .35 });
+    t.bins.forEach(b => el('rect', { x: x(b.k), y, width: Math.max(x(b.k + 1) - x(b.k), 1), height: rowH, fill: C[status(b)] })); });
+  speedPanel(el, spTop, (t, p) => x(p.km), L0, W, R0);
+  rttPanel(el, rtTop, (t, m) => x((m.k0 + m.k1) / 2), L0, W, R0);
+  for (let k = 0; k <= TOTAL; k += 100) el('text', { x: x(k), y: H - 8, 'text-anchor': 'middle', class: 'tick' }, k + 'km');
+}
+function setAxis(a) {
+  document.getElementById('x-time').setAttribute('aria-pressed', String(a === 'time'));
+  document.getElementById('x-km').setAttribute('aria-pressed', String(a === 'km'));
+  document.getElementById('strip-title').textContent = a === 'time' ? '時間で見る' : '東京からの距離で見る';
+  document.getElementById('strip-sub').textContent = a === 'time'
+    ? '便ごとに、横軸を発車からの経過分にしています。上から、1 分ごとの疎通（灰色の幅は停車中）、1 回ごとの速度（●下り ○上り）、1 分ごとの往復の遅延（ping の中央値。点を押すと揺らぎとロス）。横にスクロールできます。'
+    : '便ごとの 1km ごとの疎通、1 回ごとの速度（●下り ○上り）、1 分ごとの往復の遅延。横にスクロールできます。';
+  a === 'time' ? drawTime() : drawKm();
+}
+document.getElementById('x-time').onclick = () => setAxis('time');
+document.getElementById('x-km').onclick = () => setAxis('km');
+setAxis('time');
+
+/* 長く切れていた所・駅間 */
+function nearest(k) { const st = R.stations; let i = 0; while (i < st.length - 1 && st[i + 1].km <= k) i++; return i < st.length - 1 ? `${st[i].name}〜${st[i + 1].name}` : st[i].name; }
+document.getElementById('runs').innerHTML = D.trips.filter(has).map(t => `<div class="card"><h3><i class="dot" style="background:${TC(D.trips.indexOf(t))}"></i>${esc(t.label)}</h3>
+  <ol class="runs">${t.runs.slice(0, 5).map(r => `<li><span class="num">${r.from.slice(0, 5)}〜${r.to.slice(0, 5)}</span>　${(r.dur_s / 60).toFixed(1)} 分　東京から <span class="num">${r.km0.toFixed(0)}〜${r.km1.toFixed(0)} km</span>（${nearest(r.km0)}）</li>`).join('') || '<li>なし</li>'}</ol></div>`).join('') || '<p class="pending">まだデータがありません。</p>';
+(function () {
+  const st = R.stations.map(s => s.name), segOf = (t, a, b) => t.segs.find(s => (s.from === a && s.to === b) || (s.from === b && s.to === a));
+  const cell = s => !s || !s.n ? '<td>–</td><td>–</td>' : `<td class="num"><span class="${s.fail / s.n >= .3 ? 'bad' : ''}">${pct(s.fail, s.n)}</span> <small>${s.fail}/${s.n}</small></td><td class="num">${fmt(s.dl_med)} <small>n=${s.dl_n}</small></td>`;
+  let h = `<thead><tr><th></th>${D.trips.map((t, i) => `<th colspan="2" style="color:${TC(i)}">${esc(t.label)}</th>`).join('')}</tr><tr><th>駅間</th>${D.trips.map(() => '<th>不通</th><th>下り Mbps</th>').join('')}</tr></thead><tbody>`;
+  // 行は、どれかの便が実際に止まった駅の組から作る。通過駅をはさむ駅間（例: 岡山–広島）を表から落とさないため
+  const kmOf = Object.fromEntries(R.stations.map(s => [s.name, s.km]));
+  const pairs = [...new Set(D.trips.flatMap(t => t.segs.map(s => [s.from, s.to].sort((a, b) => kmOf[a] - kmOf[b]).join('|'))))]
+    .map(p => p.split('|')).sort((a, b) => kmOf[a[0]] - kmOf[b[0]] || kmOf[a[1]] - kmOf[b[1]]);
+  pairs.forEach(([a, b]) => { h += `<tr><td>${esc(a)}–${esc(b)}</td>${D.trips.map(t => segOf(t, a, b)).map(cell).join('')}</tr>`; });
+  document.getElementById('segs').innerHTML = h + '</tbody>';
+})();
+
+/* 測り方 */
+(function () {
+  const r = TH.meeting.rules;
+  document.getElementById('notes').innerHTML = `<h2 style="color:var(--ink)">測り方と読み方</h2>
+  <p>疎通: 5 秒ごとに Google の generate_204 に HTTPS で問い合わせ、3 秒で応答が無ければ不通、${TH.slow_s} 秒を超えたら遅いとしました。電波そのものではなく、その宛先に届いたかの記録です。速度: 1 分ごとに Cloudflare から 1MB を受け取り、256KB を送った時の実効速度です。取り切れなかった回も、受け取れた量 ÷ 時間で数えています。</p>
+  <p>会議の段階: ${LVN[3]}＝上り ${r[3].ul}Mbps・下り ${r[3].dl}Mbps 以上、往復の遅延の中央値 ${r[3].rtt_ms}ms 未満、ロス ${r[3].loss * 100}% 未満。${LVN[2]}＝上り ${r[2].ul}Mbps・下り ${r[2].dl}Mbps 以上、遅延 ${r[2].rtt_ms}ms 未満、ロス ${r[2].loss * 100}% 未満。1 秒ごとの ping で、${LVN[3]}は ${r[3].gap_s} 回、${LVN[2]}は ${r[2].gap_s} 回続けて応答が無い所が無く、記録もそれ以上空いていないこと。目安の出典: ${TH.meeting.sources.map(esc).join('／')}。1 秒の ping が無い時間は音声会議以上を確かめられないので「${LVN[1]}」として数えています。</p>
+  <p>位置: GPS を使わず、時刻表の停車駅の時刻を基準に駅間を距離で按分した推定です。数 km ずれるので、前後 ${TH.smooth_km}km の中で最も悪い段階を採っています。</p>
+  <p>確かめられていないこと: ping（ICMP）は会議の通信（WebRTC）そのものではありません。速度の計測が回線を使っている間の劣化も含みます。観測した回線（${esc(D.networks.join('・') || '未記録')}）以外では結果が変わります。発話できる座席かどうかは別に確かめてください。</p>
+  <p>出典: ${D.credits.map(esc).join('／')}。${esc(R.note)}。</p>`;
+})();
+</script>

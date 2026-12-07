@@ -1,0 +1,13 @@
+# 計測データと生成したページは位置と時刻の記録なので、リポジトリに入れない
+*.tsv
+*.err
+run.json
+meta.json
+timetable.json
+model.json
+# 生成したページは任意の名前で書けるので、HTML は同梱のテンプレート以外を全て除く
+*.html
+!plugins/shinkansen-netmap/skills/shinkansen-netmap/template.html
+.dev/
+__pycache__/
+.DS_Store
