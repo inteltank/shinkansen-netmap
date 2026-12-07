@@ -2,7 +2,7 @@
 取得したファイルと、そこから作った route.json・basemap.json は CACHE に置く。出典は SOURCES だけが正本"""
 import heapq, json, os, subprocess, zipfile
 
-from .common import CACHE, ActionError, UA, hav_km, out
+from .common import CACHE, CURL, ActionError, hav_km, out
 
 SOURCES = {
     "n02": {"url": "https://nlftp.mlit.go.jp/ksj/gml/data/N02/N02-25/N02-25_GML.zip",
@@ -27,17 +27,18 @@ def fetch(key, check):
     if os.path.exists(dst) and check(dst):
         return dst
     for attempt in range(6):
-        args = ["curl", "-s", "-L", "-A", UA, "-m", "300", "-o", dst, src["url"]]
+        # -f で HTTP のエラーを失敗として扱う。CDN のエラーページを材料として取り込まないため
+        args = CURL + ["-f", "-L", "-m", "300", "-o", dst, src["url"]]
         if attempt % 2 == 0 and os.path.exists(dst):
-            args[1:1] = ["-C", "-"]
-        subprocess.run(args)
-        if os.path.exists(dst) and check(dst):
+            args[len(CURL):len(CURL)] = ["-C", "-"]
+        ok = subprocess.run(args).returncode == 0
+        if ok and os.path.exists(dst) and check(dst):
             return dst
         if os.path.exists(dst) and attempt % 2 == 1:
             os.remove(dst)
     raise ActionError(f"{key} を取得する", f"{src['url']} を取り切れなかった（回線が途切れている事が多い）",
                       ["回線の安定した所で netmap prepare をやり直す。途中まで取れた分は続きから使う",
-                       "地図を作らず、時間で見る帯と会議の枠だけで共有する（netmap build は線路が無いと地図を省く）"])
+                       "地図がそろうまでは、netmap status の数字（ping のロス・最後の記録）だけを伝える"])
 
 
 def _zip_ok(p):
@@ -178,14 +179,27 @@ def build_basemap(path):
     return {"credit": SOURCES["land"]["credit"], "rings": rings}
 
 
+def _css_ok(p):
+    try:
+        return ".leaflet-pane" in open(p, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _write(path, obj):
+    """一時ファイルに書いてから置き換える。書く途中で止まった壊れた JSON をキャッシュに残さないため"""
+    tmp = path + ".tmp"
+    json.dump(obj, open(tmp, "w"), ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
 def prepare():
     route_p, base_p = os.path.join(CACHE, "route.json"), os.path.join(CACHE, "basemap.json")
-    if not os.path.exists(route_p):
-        route = build_route(fetch("n02", _zip_ok))
-        json.dump(route, open(route_p, "w"), ensure_ascii=False)
+    if not _json_ok(route_p):
+        _write(route_p, build_route(fetch("n02", _zip_ok)))
     route = json.load(open(route_p))
-    if not os.path.exists(base_p):
-        json.dump(build_basemap(fetch("land", _json_ok)), open(base_p, "w"), separators=(",", ":"))
-    fetch("leaflet_css", lambda p: os.path.getsize(p) > 5000)
+    if not _json_ok(base_p):
+        _write(base_p, build_basemap(fetch("land", _json_ok)))
+    fetch("leaflet_css", _css_ok)
     out(f"地図の材料をそろえた: {CACHE}")
     out(f"  線路 {len(route['coords'])} 点・全長 {route['km'][-1]:.1f} km・駅 {', '.join(s['name'] for s in route['stations'])}")

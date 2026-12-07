@@ -1,5 +1,5 @@
 """共通の道具: 置き場、時刻、TSV、エラーの出し方"""
-import json, math, os, statistics, sys
+import json, math, os, re, statistics, sys
 from datetime import datetime, timedelta, timezone
 
 JST = timezone(timedelta(hours=9))
@@ -8,6 +8,8 @@ DATA_ROOT = os.environ.get("NETMAP_DATA", os.path.expanduser("~/.local/share/shi
 CACHE = os.environ.get("NETMAP_CACHE", os.path.expanduser("~/.cache/shinkansen-netmap"))
 # Python の既定の User-Agent は Cloudflare の速度測定の口と httpbin に 403/400 で断られる
 UA = "curl/8.7.1"
+# curl は先頭の -q で ~/.curlrc を読まない。利用者の設定にある認証ヘッダー等を計測先に送らないため
+CURL = ["curl", "-q", "-s", "-A", UA]
 
 
 class ActionError(Exception):
@@ -28,7 +30,15 @@ def trip_dir(name):
 
 
 def load_thresholds(path=None):
-    return json.load(open(path or os.path.join(SKILL_DIR, "thresholds.json"), encoding="utf-8"))
+    """判定の基準を読む。ページに文字として出す値に、HTML として働く文字が無い事を確かめる"""
+    p = path or os.path.join(SKILL_DIR, "thresholds.json")
+    th = json.load(open(p, encoding="utf-8"))
+    texts = th["meeting"]["levels"] + th["meeting"].get("sources", []) + [v[k] for v in th["work"].values() for k in ("label", "why")]
+    bad = [t for t in texts if re.search(r"[<>&\"']", str(t))] + [k for k in th["work"] if not re.fullmatch(r"[a-z_]+", k)]
+    if bad or len(th["meeting"]["levels"]) != 4:
+        raise ActionError("判定の基準を読む", f"{p} に使えない値がある: {bad or '段階は 4 つ'}",
+                          ["段階名・説明から < > & \" ' を除き、work の鍵を英小文字と _ にする。段階は 4 つにする"])
+    return th
 
 
 def hhmmss(t):
@@ -49,7 +59,8 @@ def read_tsv(path):
     if not lines:
         return []
     head = lines[0].split("\t")
-    return [dict(zip(head, l.split("\t"))) for l in lines[1:]]
+    # 列の数が見出しと合わない行は、計測中に書きかけだった末尾の行か壊れた行なので落とす
+    return [dict(zip(head, cols)) for cols in (l.split("\t") for l in lines[1:]) if len(cols) == len(head)]
 
 
 def med(xs):

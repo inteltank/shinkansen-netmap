@@ -2,7 +2,7 @@
 import json, os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from netmap_lib.common import epoch, load_thresholds, read_tsv  # noqa: E402
+from netmap_lib.common import ActionError, epoch, load_thresholds, read_tsv  # noqa: E402
 from netmap_lib.model import Trip, km_levels, load_logs, minutes, outage_runs, ping_runs  # noqa: E402
 from netmap_lib.plan import timeline, windows  # noqa: E402
 from netmap_lib.prepare import simplify_ring  # noqa: E402
@@ -25,6 +25,23 @@ class TestReading(unittest.TestCase):
             self.assertEqual(read_tsv(p), [{"a": "1", "b": "2", "c": "3"}])
 
 
+    def test_drop_half_written_last_row(self):
+        # 計測中に読むと末尾の行が書きかけの事がある。その行だけ落とし、前の行は読む
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "http.tsv", "epoch\texit\thttp\tdns_s\tconnect_s\ttls_s\tttfb_s\ttotal_s\tspeedtest", [(1, 0, 204, 0, 0, 0, 0, 0.3, 0)])
+            open(os.path.join(d, "http.tsv"), "a").write("2\t0\t204\n")
+            self.assertEqual(len(load_logs([d])["probes"]), 1)
+
+    def test_reject_html_in_level_names(self):
+        th = load_thresholds()
+        th["meeting"]["levels"][0] = "<img src=x>"
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "th.json")
+            json.dump(th, open(p, "w"))
+            with self.assertRaises(ActionError):
+                load_thresholds(p)
+
+
 class TestBasemap(unittest.TestCase):
     def test_closed_ring_keeps_shape(self):
         # 閉じた輪郭をそのまま Douglas-Peucker にかけると、始点と終点が同じ点なので全点が消える
@@ -37,6 +54,12 @@ class TestModel(unittest.TestCase):
         self.th = load_thresholds()
         self.trip = Trip({"id": "a", "label": "テスト号", "date": DATE,
                           "stops": [{"name": "東京", "dep": "10:00"}, {"name": "名古屋", "arr": "11:00"}]}, ST_KM, "s", None)
+
+    def test_reject_times_out_of_order(self):
+        # 到着が発車より前に読める時刻表（日付をまたぐ便など）は、黙って扱わずに断る
+        with self.assertRaises(ActionError):
+            Trip({"id": "b", "label": "逆転号", "date": DATE,
+                  "stops": [{"name": "東京", "dep": "23:50"}, {"name": "名古屋", "arr": "00:30"}]}, ST_KM, "s", None)
 
     def test_ping_loss_across_minute_boundary(self):
         t0 = epoch(DATE, "10:00:58")
@@ -80,6 +103,12 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(len(w), 1)
         self.assertEqual((w[0]["from"], w[0]["s"]), ("東京", 600))
         self.assertLess(w[0]["e"], 600 + 70)    # 200km より先は軽い Web・チャットまでなので枠が切れる
+
+    def test_bound_for_tokyo(self):
+        # 降車駅が駅の並びの先頭（東京）でも経路を作れる
+        mins, scale = timeline(self.model(), self.stations(), "京都", "東京", 600, 732)
+        self.assertAlmostEqual(scale, 1.0)
+        self.assertEqual((mins[0]["sec"], mins[-1]["sec"]), ("京都〜名古屋", "名古屋〜東京"))
 
     def test_passing_station_gets_no_dwell(self):
         # 観測した便が止まっていない駅（静岡）では時間を配らない

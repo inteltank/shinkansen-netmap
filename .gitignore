@@ -5,7 +5,9 @@ run.json
 meta.json
 timetable.json
 model.json
-index.html
-preview.html
+# 生成したページは任意の名前で書けるので、HTML は同梱のテンプレート以外を全て除く
+*.html
+!plugins/shinkansen-netmap/skills/shinkansen-netmap/template.html
+.dev/
 __pycache__/
 .DS_Store

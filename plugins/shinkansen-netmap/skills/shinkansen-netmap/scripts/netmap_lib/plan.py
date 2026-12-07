@@ -24,7 +24,8 @@ def timeline(model, stations, frm, to, dep, arr):
     i, j = names.index(frm), names.index(to)
     step = 1 if j > i else -1
     # 途中の駅は、観測した便が止まった駅だけを停車駅として扱う。止まらない駅（例: のぞみの多くが通過する新山口）で時間を配らないため
-    path = names[i:j + step:step]
+    # 切り出しの names[i:j-1:-1] は j が先頭（東京）の時に空になるので、range で終点を含めて取り出す
+    path = [names[k] for k in range(i, j + step, step)]
     path = [path[0]] + [s for s in path[1:-1] if s in model["profile"]["dwell"]] + [path[-1]]
     legs = []
     for n, (a, b) in enumerate(zip(path, path[1:])):
@@ -48,7 +49,7 @@ def timeline(model, stations, frm, to, dep, arr):
             m += 1
         t += w
     for x in mins:
-        e = mk.get(int(math.floor(x["km"] + .5)))
+        e = mk.get(int(math.floor(x["km"])))   # meet_km の k は [k, k+1) の区間なので切り捨てで引く
         x["lv"], x["n"] = (e["lv"], e["n"]) if e else (None, 0)
     return mins, scale
 

@@ -195,7 +195,7 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
       for (let m = Math.ceil(t); m < t + w; m++) mins.push({ m, km: kmOf[l.b], sec: `${l.b} 停車中`, stop: l.b });
       t += w;
     });
-    mins.forEach(x => { const e = MK[Math.round(x.km)]; x.lv = e ? e.lv : null; x.n = e ? e.n : 0; });
+    mins.forEach(x => { const e = MK[Math.floor(x.km)]; x.lv = e ? e.lv : null; x.n = e ? e.n : 0; });   // k は [k, k+1) の区間
     return { mins, scale };
   }
   function windows(mins, L) {
@@ -215,7 +215,10 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
     const video = windows(mins, 3), W = [...video, ...windows(mins, 2).filter(w => !video.some(v => v.s <= w.s && v.e >= w.e))].sort((a, b) => a.s - b.s);
     const n = mins.length, cnt = l => mins.filter(x => x.lv === l).length, nd = mins.filter(x => x.lv == null).length;
     const line = w => `${hm(w.s)}〜${hm(w.e)}（${w.from}〜${w.to}）は${LVN[w.L]}の候補です（${evid(w.min_n)}。${WIN} 分の会議なら ${hm(w.s)}〜${hm(w.e - WIN)} に始められます）`;
-    const say = `${from} ${dv} → ${to} ${av} の新幹線: ` + (W.length ? W.map(line).join('。') + `。それ以外の時間は${LVN[1]}の見込みです。` : `${WIN} 分以上続けて会議できる時間帯は見込めません。`) + `（${D.dates.join('・')} の ${D.n_trips} 便の観測から。回線: ${D.networks.join('・') || '未記録'}）`;
+    // 枠の外の時間は、段階ごとの分をそのまま言う。不可やデータ無しの時間を「軽い Web・チャットまで」と言い換えないため
+    const rest = mins.filter(x => !W.some(w => w.s <= x.m && x.m < w.e)), rc = l => rest.filter(x => x.lv === l).length;
+    const restTxt = [[1, LVN[1]], [0, LVN[0]], [null, 'データ無し']].filter(([l]) => rc(l)).map(([l, name]) => `${name} ${rc(l)} 分`).join('・');
+    const say = `${from} ${dv} → ${to} ${av} の新幹線: ` + (W.length ? W.map(line).join('。') + '。' : `${WIN} 分以上続けて会議できる時間帯は見込めません。`) + (restTxt ? `枠の外は ${restTxt} です。` : '') + `（${D.dates.join('・')} の ${D.n_trips} 便の観測から。回線: ${D.networks.join('・') || '未記録'}）`;
     let lastSt = -99, alt = false;
     const axis = mins.map((x, i) => { if (!x.stop || (i > 0 && mins[i - 1].stop === x.stop)) return '';
       const lo = i - lastSt < n * .09 ? (alt = !alt) : (alt = false); lastSt = i;
@@ -244,7 +247,7 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
 
 /* 便ごとの要約 */
 document.getElementById('cards').innerHTML = D.trips.map((t, i) => {
-  const head = `<h3><i class="dot" style="background:${TC(i)}"></i>${esc(t.label)}<span class="meta">${esc(t.date)}・${esc(t.car)}${t.observed ? `・観測 ${t.observed[0].slice(0, 5)}〜${t.observed[1].slice(0, 5)}（乗車時間の ${pct(t.coverage, 1)}）` : ''}</span></h3>`;
+  const head = `<h3><i class="dot" style="background:${TC(i)}"></i>${esc(t.label)}<span class="meta">${esc(t.date)}・${esc(t.car)}${t.observed ? `・観測 ${t.observed[0].slice(0, 5)}〜${t.observed[1].slice(0, 5)}（乗車時間の ${pct(t.coverage, 1)}）` : ''}</span></h3>` + (t.exclude ? `<p class="meta" style="color:var(--fail)">会議できる時間帯の判定から外した便: ${esc(t.exclude)}</p>` : '');
   if (!has(t)) return `<div class="card">${head}<p class="pending">この便の計測はまだありません。</p></div>`;
   const p = t.probes, s = t.speed, lr = t.runs[0];
   return `<div class="card">${head}<div class="kpis">
@@ -408,11 +411,11 @@ document.getElementById('runs').innerHTML = D.trips.filter(has).map(t => `<div c
   const st = R.stations.map(s => s.name), segOf = (t, a, b) => t.segs.find(s => (s.from === a && s.to === b) || (s.from === b && s.to === a));
   const cell = s => !s || !s.n ? '<td>–</td><td>–</td>' : `<td class="num"><span class="${s.fail / s.n >= .3 ? 'bad' : ''}">${pct(s.fail, s.n)}</span> <small>${s.fail}/${s.n}</small></td><td class="num">${fmt(s.dl_med)} <small>n=${s.dl_n}</small></td>`;
   let h = `<thead><tr><th></th>${D.trips.map((t, i) => `<th colspan="2" style="color:${TC(i)}">${esc(t.label)}</th>`).join('')}</tr><tr><th>駅間</th>${D.trips.map(() => '<th>不通</th><th>下り Mbps</th>').join('')}</tr></thead><tbody>`;
-  for (let i = 0; i < st.length - 1; i++) {
-    const cs = D.trips.map(t => segOf(t, st[i], st[i + 1]));
-    if (cs.every(c => !c)) continue;
-    h += `<tr><td>${st[i]}–${st[i + 1]}</td>${cs.map(cell).join('')}</tr>`;
-  }
+  // 行は、どれかの便が実際に止まった駅の組から作る。通過駅をはさむ駅間（例: 岡山–広島）を表から落とさないため
+  const kmOf = Object.fromEntries(R.stations.map(s => [s.name, s.km]));
+  const pairs = [...new Set(D.trips.flatMap(t => t.segs.map(s => [s.from, s.to].sort((a, b) => kmOf[a] - kmOf[b]).join('|'))))]
+    .map(p => p.split('|')).sort((a, b) => kmOf[a[0]] - kmOf[b[0]] || kmOf[a[1]] - kmOf[b[1]]);
+  pairs.forEach(([a, b]) => { h += `<tr><td>${esc(a)}–${esc(b)}</td>${D.trips.map(t => segOf(t, a, b)).map(cell).join('')}</tr>`; });
   document.getElementById('segs').innerHTML = h + '</tbody>';
 })();
 

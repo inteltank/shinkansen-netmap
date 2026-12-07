@@ -10,7 +10,7 @@
 """
 import os, re, subprocess, time, urllib.request
 
-from .common import UA
+from .common import CURL, UA
 
 PERIOD = {"ping": 1, "http": 5, "speed": 60, "svc": 10, "work": 60, "llm": 5}
 HEAD = {
@@ -42,7 +42,7 @@ DRIP = "https://httpbin.org/drip?duration=10&numbytes=10&code=200&delay=0"
 
 
 def curl(url, timeout, fmt, data_file=None):
-    cmd = ["curl", "-s", "-A", UA, "-m", str(timeout), "-o", "/dev/null", "-w", fmt]
+    cmd = CURL + ["-m", str(timeout), "-o", "/dev/null", "-w", fmt]
     if data_file:
         cmd += ["--data-binary", "@" + data_file]
     r = subprocess.run(cmd + [url], capture_output=True, text=True)
@@ -64,26 +64,36 @@ class Log:
 def run_ping(d, until):
     """ping を 1 本動かし続け、応答とロスを epoch つきで書く"""
     log = Log(d, "ping")
-    p = subprocess.Popen(["ping", "-i", "1", "1.1.1.1"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        for line in p.stdout:
-            if time.time() > until:
-                break
-            m = re.search(r"time=([\d.]+) ms", line)
-            if m:
-                log.write(f"{time.time():.3f}", m.group(1))
-            elif "Request timeout" in line:
-                log.write(f"{time.time():.3f}", "")
-    finally:
-        p.terminate()
+    while time.time() < until:
+        # -t で ping 自身が終わる時刻を決める。出力が途切れて読み待ちのままでも、止める時刻を過ぎて残らないため。
+        # macOS の ping は -t に 3600 秒までしか受け付けないので、1 時間ずつ起動し直す
+        secs = max(1, min(3600, int(until - time.time())))
+        p = subprocess.Popen(["ping", "-i", "1", "-t", str(secs), "1.1.1.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for line in p.stdout:
+                m = re.search(r"time=([\d.]+) ms", line)
+                if m:
+                    log.write(f"{time.time():.3f}", m.group(1))
+                elif "Request timeout" in line:
+                    log.write(f"{time.time():.3f}", "")
+        finally:
+            p.terminate()
+            err = p.stderr.read()
+            p.wait()
+        if err.strip():
+            raise RuntimeError(f"ping が止まった: {err.strip()}")
 
 
 def _loop(kind, until, step):
     nxt = time.time()
-    while nxt <= until:
+    while True:
         while time.time() < nxt:
             time.sleep(0.2)
-        step(int(nxt))
+        now = time.time()
+        if now > until:
+            break
+        # 記録には実際に測り始めた時刻を渡す。スリープから戻った後の計測に、スリープ前の時刻を付けないため
+        step(int(now))
         nxt += PERIOD[kind]
         if nxt <= time.time():
             nxt = time.time() + 1
@@ -122,7 +132,7 @@ def run_speed(d, until):
 
 
 def _parallel(urls, timeout, fmt):
-    procs = {k: subprocess.Popen(["curl", "-s", "-A", UA, "-m", str(timeout), "-o", "/dev/null", "-w", fmt, u],
+    procs = {k: subprocess.Popen(CURL + ["-m", str(timeout), "-o", "/dev/null", "-w", fmt, u],
                                  stdout=subprocess.PIPE, text=True) for k, u in urls.items()}
     return {k: (p.wait(), p.stdout.read().split("\t")) for k, p in procs.items()}
 

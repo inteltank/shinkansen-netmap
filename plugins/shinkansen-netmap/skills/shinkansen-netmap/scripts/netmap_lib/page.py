@@ -24,8 +24,8 @@ def build_page(model, th, out_path, title=None):
     }
     html = open(os.path.join(SKILL_DIR, "template.html"), encoding="utf-8").read()
     css = open(css_p, encoding="utf-8").read()
-    # 埋め込む JSON の中の </ を逃がし、データの文字列が script を閉じないようにする
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    # 埋め込む JSON の中の < を全て < にする。データの文字列が script を閉じたり、<!-- で HTML の解釈を変えたりしないため
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     html = html.replace("/*__LEAFLET_CSS__*/", f"/* {SOURCES['leaflet_css']['credit']} */\n" + css)
     html = html.replace("/*__DATA__*/null", payload)
     open(out_path, "w", encoding="utf-8").write(html)

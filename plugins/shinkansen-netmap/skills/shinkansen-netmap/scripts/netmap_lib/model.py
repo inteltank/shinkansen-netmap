@@ -12,32 +12,49 @@ DL_BYTES, UL_BYTES = 1_000_000, 262_144
 
 # ---- 読み込み -------------------------------------------------------------
 
+def _http(r):
+    ok = r["exit"] == "0" and r["http"] == "204"
+    kind = "ok" if ok else "timeout" if r["exit"] == "28" else f"curl_{r['exit']}" if r["exit"] != "0" else "http_" + r["http"]
+    return {"t": float(r["epoch"]), "ok": ok, "total": float(r["total_s"]) if ok else None, "kind": kind}
+
+
+def _speed(r):
+    b, tt = float(r["bytes"] or 0), float(r["total_s"] or 0)
+    need = DL_BYTES if r["dir"] == "dl" else UL_BYTES
+    return {"dir": r["dir"], "t0": float(r["start_epoch"]), "t1": float(r["end_epoch"]),
+            "complete": r["exit"] == "0" and r["http"] == "200" and b >= need, "mbps": b * 8 / tt / 1e6 if tt > 0 else 0}
+
+
+def _llm(r):
+    up_s = float(r["up_s"])
+    return {"t": float(r["start_epoch"]), "up_ok": r["up_ok"] == "1", "up_s": up_s, "st_ok": r["st_ok"] == "1",
+            "gap": float(r["max_gap_s"]), "ok": r["up_ok"] == "1" and r["st_ok"] == "1" and up_s <= 30,
+            "err": r.get("st_err") or r.get("up_err") or ""}
+
+
+PARSE = {
+    "probes": ("http.tsv", _http),
+    "speeds": ("speed.tsv", _speed),
+    "pings": ("ping.tsv", lambda r: {"t": float(r["epoch"]), "rtt": float(r["rtt_ms"]) if r["rtt_ms"] else None}),
+    "svcs": ("svc.tsv", lambda r: {"t": float(r["epoch"]), "svc": r["svc"], "ok": r["exit"] == "0", "total": float(r["total_s"] or 0)}),
+    "works": ("work.tsv", lambda r: {"t": float(r["epoch"]), "svc": r["svc"], "ok": r["exit"] == "0" and r["http"].startswith("2"),
+                                     "total": float(r["total_s"] or 0)}),
+    "sims": ("llm.tsv", _llm),
+}
+
+
 def load_logs(dirs):
-    L = {"probes": [], "speeds": [], "pings": [], "svcs": [], "works": [], "sims": []}
+    """便のフォルダのログを読む。計測中に書きかけの末尾の行や壊れた行は飛ばし、飛ばした数を skipped に数える"""
+    L = {k: [] for k in PARSE}
+    L["skipped"] = 0
     for d in dirs:
-        for r in read_tsv(os.path.join(d, "http.tsv")):
-            ok = r["exit"] == "0" and r["http"] == "204"
-            kind = "ok" if ok else "timeout" if r["exit"] == "28" else f"curl_{r['exit']}" if r["exit"] != "0" else "http_" + r["http"]
-            L["probes"].append({"t": float(r["epoch"]), "ok": ok, "total": float(r["total_s"]) if ok else None, "kind": kind})
-        for r in read_tsv(os.path.join(d, "speed.tsv")):
-            b, tt = float(r["bytes"] or 0), float(r["total_s"] or 0)
-            need = DL_BYTES if r["dir"] == "dl" else UL_BYTES
-            L["speeds"].append({"dir": r["dir"], "t0": float(r["start_epoch"]), "t1": float(r["end_epoch"]),
-                                "complete": r["exit"] == "0" and r["http"] == "200" and b >= need,
-                                "mbps": b * 8 / tt / 1e6 if tt > 0 else 0})
-        for r in read_tsv(os.path.join(d, "ping.tsv")):
-            L["pings"].append({"t": float(r["epoch"]), "rtt": float(r["rtt_ms"]) if r.get("rtt_ms") else None})
-        for r in read_tsv(os.path.join(d, "svc.tsv")):
-            L["svcs"].append({"t": float(r["epoch"]), "svc": r["svc"], "ok": r["exit"] == "0", "total": float(r["total_s"] or 0)})
-        for r in read_tsv(os.path.join(d, "work.tsv")):
-            L["works"].append({"t": float(r["epoch"]), "svc": r["svc"], "ok": r["exit"] == "0" and r["http"].startswith("2"),
-                               "total": float(r["total_s"] or 0)})
-        for r in read_tsv(os.path.join(d, "llm.tsv")):
-            up_s = float(r["up_s"])
-            L["sims"].append({"t": float(r["start_epoch"]), "up_ok": r["up_ok"] == "1", "up_s": up_s, "st_ok": r["st_ok"] == "1",
-                              "gap": float(r["max_gap_s"]), "ok": r["up_ok"] == "1" and r["st_ok"] == "1" and up_s <= 30,
-                              "err": r.get("st_err") or r.get("up_err") or ""})
-    for k in L:
+        for k, (name, fn) in PARSE.items():
+            for r in read_tsv(os.path.join(d, name)):
+                try:
+                    L[k].append(fn(r))
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    L["skipped"] += 1
+    for k in PARSE:
         L[k].sort(key=lambda x: x.get("t", x.get("t0")))
     return L
 
@@ -53,14 +70,17 @@ def load_trips(dirs, st_km):
         tt = json.load(open(p, encoding="utf-8"))
         meta_p = os.path.join(d, "meta.json")
         net = json.load(open(meta_p, encoding="utf-8")).get("network") if os.path.exists(meta_p) else None
-        for spec in tt["trips"]:
-            missing = [s["name"] for s in spec["stops"] if s["name"] not in st_km]
+        for spec in tt.get("trips", []):
+            missing = [s["name"] for s in spec.get("stops", []) if s["name"] not in st_km]
             if missing:
                 raise ActionError("時刻表から位置を推定する", f"{spec['label']} の駅 {missing} が線路の駅に無い",
                                   ["駅名を線路の駅（netmap prepare の出力）に合わせる"])
             trips.append(Trip(spec, st_km, os.path.basename(d.rstrip("/")), net))
         sources.append(tt.get("source", ""))
         networks.append(net)
+    if not trips:
+        raise ActionError("時刻表から位置を推定する", "timetable.json に列車が 1 本も無い",
+                          ["乗った列車を timetable.json の trips に書く（形式は netmap build --help）"])
     return trips, sources, networks
 
 
@@ -68,6 +88,8 @@ class Trip:
     def __init__(self, spec, st_km, session, network):
         self.id = f"{session}:{spec['id']}"
         self.label, self.car, self.date, self.network = spec["label"], spec.get("car", ""), spec["date"], network
+        # exclude に理由を書いた便は、地図と表には出すが、会議の段階と所要の比の材料には使わない。回線の条件が違う記録を混ぜないため
+        self.exclude = spec.get("exclude")
         self.stops = []
         for s in spec["stops"]:
             arr, dep = s.get("actual_arr") or s.get("arr"), s.get("actual_dep") or s.get("dep")
@@ -75,6 +97,11 @@ class Trip:
             td = epoch(spec["date"], dep) if dep else None
             self.stops.append({"name": s["name"], "km": st_km[s["name"]], "arr": ta if ta is not None else td,
                                "dep": td if td is not None else ta, "arr_s": arr, "dep_s": dep})
+        times = [x for s in self.stops for x in (s["arr"], s["dep"])]
+        bad = len(self.stops) < 2 or None in times or any(b < a for a, b in zip(times, times[1:])) or times[-1] <= times[0]
+        if bad:
+            raise ActionError("時刻表から位置を推定する", f"{self.label} の停車駅が 2 つ未満か、着発の時刻が順に並んでいない",
+                              ["停車駅を 2 つ以上、時刻の早い順に書く", "日付をまたぐ便は扱えないので、日付の変わる前の駅で列車を分ける"])
         self.t0, self.t1 = self.stops[0]["dep"], self.stops[-1]["arr"]
 
     def locate(self, t):
@@ -254,13 +281,14 @@ def summarize(trip, L, th, mins, oruns):
         xs = [s for s in L["svcs"] if s["svc"] == k and trip.t0 <= s["t"] <= trip.t1]
         if xs:
             svc[k] = {"n": len(xs), "fail": sum(not s["ok"] for s in xs)}
-    covered = (P[-1]["t"] - P[0]["t"]) if P else 0
+    # 観測できた時間は、記録と記録の間が probe_gap_s 以内の所だけを足す。途中の長い欠測を観測に数えないため
+    covered = sum(min(b["t"] - a["t"], th["probe_gap_s"]) for a, b in zip(P, P[1:]) if b["t"] - a["t"] <= th["probe_gap_s"])
     return {
-        "id": trip.id, "label": trip.label, "car": trip.car, "date": trip.date, "network": trip.network,
+        "id": trip.id, "label": trip.label, "car": trip.car, "date": trip.date, "network": trip.network, "exclude": trip.exclude,
         "stops": [{"name": s["name"], "km": s["km"], "arr": s["arr_s"], "dep": s["dep_s"]} for s in trip.stops],
         "window": [hhmmss(trip.t0), hhmmss(trip.t1)],
         "observed": [hhmmss(P[0]["t"]), hhmmss(P[-1]["t"])] if P else None,
-        "coverage": round(covered / (trip.t1 - trip.t0), 3) if P else 0,
+        "coverage": round(min(1.0, covered / (trip.t1 - trip.t0)), 3) if P else 0,
         "probes": {"n": len(moving), "fail": sum(not p["ok"] for p in moving),
                    "slow": sum(bool(p["ok"] and p["total"] > th["slow_s"]) for p in moving),
                    "kinds": {k: sum(p["kind"] == k for p in moving) for k in sorted({p["kind"] for p in moving})},
@@ -289,7 +317,11 @@ def build_model(dirs, route, th):
         mins = minutes(tr, L, th, oruns, pruns)
         out.append(summarize(tr, L, th, mins, oruns))
     total = route["km"][-1]
-    per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out}
+    used = [tr for tr in trips if not tr.exclude]
+    if not used:
+        raise ActionError("会議の段階をまとめる", "全ての便が exclude で判定から外されている",
+                          ["判定に使える便の exclude を外す"])
+    per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out if not t["exclude"]}
     # 便ごとの段階を合わせる。観測のある全ての便で満たした段階（最も低い段階）をとり、何便で観測したかを残す
     meet_km = []
     for k in range(int(total) + 1):
@@ -297,17 +329,18 @@ def build_model(dirs, route, th):
         if have:
             meet_km.append({"k": k, "lv": min(have.values()), "n": len(have), "by": have})
     run, dwell = {}, {}
-    for tr in trips:
+    for tr in used:
         for a, b in zip(tr.stops, tr.stops[1:]):
             key = "-".join(sorted([a["name"], b["name"]], key=lambda n: st_km[n]))
             run.setdefault(key, []).append((b["arr"] - a["dep"]) / 60)
         for s in tr.stops[1:-1]:
             dwell.setdefault(s["name"], []).append((s["dep"] - s["arr"]) / 60)
     return {
-        "trips": out, "meet_km": meet_km, "n_trips": len(trips),
+        "trips": out, "meet_km": meet_km, "n_trips": len(used),
         "profile": {"run": {k: round(statistics.mean(v), 2) for k, v in run.items()},
                     "dwell": {k: round(max(1.0, statistics.mean(v)), 2) for k, v in dwell.items()}},
         "networks": sorted({n for n in networks if n}), "timetable_sources": sorted({s for s in sources if s}),
-        "dates": sorted({t.date for t in trips}),
+        "dates": sorted({t.date for t in used}),
         "ping_from": hhmmss(L["pings"][0]["t"]) if L["pings"] else None,
+        "skipped_rows": L["skipped"],
     }

@@ -14,6 +14,7 @@ timetable.json（便のフォルダに置く）の形式:
                         {"name": "新大阪", "arr": "08:27"}]}]}
   - 駅名は netmap prepare が出す線路の駅に合わせる。停車した駅だけを書く
   - 遅れた時は actual_arr / actual_dep（HH:MM か HH:MM:SS）を足すと、そちらを使う
+  - 回線の条件が他の便と違う便（速度制限がかかっていた等）は exclude に理由を書く。地図と表には出し、会議の段階の判定には使わない
 """
 
 
@@ -22,9 +23,11 @@ def main():
                                  epilog=f"計測の置き場: {DATA_ROOT}（NETMAP_DATA で変えられる）／地図の材料: {CACHE}（NETMAP_CACHE）")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    from netmap_lib.runner import ALL, LIGHT, MB_PER_H
     p = sub.add_parser("start", help="計測を裏で始める",
                        description="ロガー一式（1 秒の ping・5 秒の疎通・1 分の速度・サービスへの疎通・作業の 1 操作の代わり・LLM の 1 往復の模擬）と caffeinate を起動する。"
-                                   "出力: 置き場・計測の種類・止まる時刻・1 時間あたりの通信量の目安")
+                                   f"1 時間あたりの通信量の目安: 全部で約 {sum(MB_PER_H[k] for k in ALL):.0f}MB、--light で約 {sum(MB_PER_H[k] for k in LIGHT):.0f}MB。"
+                                   "出力: 置き場・計測の種類・止まる時刻・通信量の目安")
     p.add_argument("name", help="便のフォルダの名前（例: 2026-12-24-osaka）")
     p.add_argument("--until", help="止める時刻 HH:MM。過ぎていたら翌日。省くと 12 時間後")
     p.add_argument("--network", help="回線の名前。地図に出る（例: キャリア名とモバイルルーター・テザリング・車内 Wi-Fi の別）")
@@ -124,7 +127,17 @@ def cmd_plan(a):
         out(f"  {th['window_min']} 分以上続けて会議できる時間帯は無い")
     c = r["count"]
     out("  分の内訳: " + "・".join(f"{lv[k]} {c[k]}" for k in (3, 2, 1, 0)) + f"・データ無し {c[None]}")
-    out(f"  根拠: {'・'.join(m['dates'])} の {m['n_trips']} 便の観測（回線: {'・'.join(m['networks']) or '未記録'}）")
+    basis = f"{'・'.join(m['dates'])} の {m['n_trips']} 便の観測から。回線: {'・'.join(m['networks']) or '未記録'}"
+    out(f"  根拠: {basis}")
+    # 伝える用の一文。ページの会議の段の文と同じ組み立て。枠の外は段階ごとの分をそのまま言う
+    rest = [x for x in r["mins"] if not any(w["s"] <= x["m"] < w["e"] for w in r["windows"])]
+    rest_txt = "・".join(f"{name} {n_} 分" for lv_, name in ((1, lv[1]), (0, lv[0]), (None, "データ無し"))
+                        for n_ in [sum(x["lv"] == lv_ for x in rest)] if n_)
+    W = th["window_min"]
+    head = "。".join(f"{hm(w['s'])}〜{hm(w['e'])}（{w['from']}〜{w['to']}）は{lv[w['L']]}の候補です"
+                    f"（{'複数の便で観測' if w['min_n'] >= 2 else '1 便だけの観測'}。{W} 分の会議なら {hm(w['s'])}〜{hm(w['e'] - W)} に始められます）"
+                    for w in r["windows"]) + "。" if r["windows"] else f"{W} 分以上続けて会議できる時間帯は見込めません。"
+    out(f"伝える用の一文: {a.frm} {a.dep} → {a.to} {a.arr} の新幹線: {head}{f'枠の外は {rest_txt} です。' if rest_txt else ''}（{basis}）")
 
 
 if __name__ == "__main__":
