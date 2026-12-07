@@ -74,6 +74,8 @@ def load_trips(dirs, st_km):
                               ["乗った列車の停車駅の着発時刻を公式の時刻表で調べて timetable.json に書く（形式は netmap build --help）",
                                "時刻表がそろうまで会議の枠は出さず、netmap status の数字だけを伝える"])
         tt = json.load(open(p, encoding="utf-8"))
+        if not isinstance(tt, dict) or not isinstance(tt.get("trips", []), list):
+            raise ActionError("時刻表から位置を推定する", f"{p} の形が違う", ["形式は netmap build --help のとおりにする（最上位はオブジェクトで、trips は配列）"])
         meta_p = os.path.join(d, "meta.json")
         net = json.load(open(meta_p, encoding="utf-8")).get("network") if os.path.exists(meta_p) else None
         for spec in tt.get("trips", []):
@@ -148,7 +150,7 @@ def ping_runs(pings):
     prev = None
     for p in pings:
         # 記録が 2.5 秒以上空いた所では切る。欠測をはさんだ別々のロスを 1 つの途切れにつながないため
-        if s0 is not None and prev is not None and p["t"] - prev > 2.5:
+        if s0 is not None and prev is not None and p["t"] - prev >= 2.5:
             runs.append((s0, last, n))
             s0, n = None, 0
         prev = p["t"]
@@ -197,8 +199,9 @@ def minutes(trip, L, th, oruns, pruns):
             loss = 1 - len(rtts) / len(ps)
             rtt = med(rtts)
             # 1 分の中で ping の記録が空いた最も長い秒数。記録の無い時間はロスではないが、途切れが無かったとも言えない
-            ts = [w0] + [p["t"] for p in ps] + [w1]
-            hole = max(b - a for a, b in zip(ts, ts[1:])) - 1
+            # 分の境目は観測ではないので、先頭は境目からの秒数、間と末尾は記録と記録の間の秒数から 1 を引いた数を欠けとする
+            ts = [p["t"] for p in ps]
+            hole = max([ts[0] - w0, w1 - ts[-1] - 1] + [b - a - 1 for a, b in zip(ts, ts[1:])])
             # 揺らぎは続けて届いた ping の遅延の差の平均。会議の音声パケットの揺らぎとは別物なので、判定には使わず表示だけにする
             jit = round(statistics.mean(abs(x - y) for x, y in zip(rtts, rtts[1:])), 1) if len(rtts) > 2 else None
         else:
@@ -209,7 +212,8 @@ def minutes(trip, L, th, oruns, pruns):
         vals = {"ul": ul, "dl": dl, "rtt_ms": rtt, "loss": loss}
 
         def check(c):
-            if gap >= c["gap_s"]:
+            # 段階ごとの途切れの基準で、ロスの連続と記録の欠けの両方を見る。満たせない段階は下の段階へ下げる
+            if gap >= c["gap_s"] or hole >= c["gap_s"]:
                 return False
             res = True
             for k in ("ul", "dl", "rtt_ms", "loss"):
@@ -235,9 +239,8 @@ def minutes(trip, L, th, oruns, pruns):
         if lv == 0 and unknown:
             lv = None
         capped = False
-        if lv is not None and lv >= 2 and (coarse or hole >= rules[2]["gap_s"]):
-            # 5 秒の疎通しか無い分や、ping の記録が途切れの基準より長く空いた分は、「途切れが無かった」と確かめられない。
-            # 音声会議以上は未確認として、確かめられた段階まで下げる
+        if lv is not None and lv >= 2 and coarse:
+            # 5 秒の疎通しか無い分は、「3 秒以上の途切れが無かった」と確かめられない。音声会議以上は未確認として、確かめられた段階まで下げる
             lv, capped = 1, True
         sim = [s for s in L["sims"] if w0 <= s["t"] < w1]
         real = {}
@@ -278,8 +281,9 @@ def summarize(trip, L, th, mins, oruns):
         if p["ok"]:
             b["lat"].append(p["total"])
     # 乗車時間の端をまたぐ不通は、端で切って残す。発車前から続く不通を「最長の不通」から落とさないため
-    clipped = [dict(r, t0=max(r["t0"], trip.t0), t1=min(r["t1"], trip.t1)) for r in oruns if r["t1"] >= trip.t0 and r["t0"] <= trip.t1]
-    runs = sorted(({"from": hhmmss(r["t0"]), "to": hhmmss(r["t1"]), "dur_s": round(r["t1"] - r["t0"] + 5),
+    # 不通は最後の失敗から次の計測までの 5 秒を含めた [t0, t1+5) とし、乗車時間との重なりの長さを数える
+    clipped = [dict(r, t0=max(r["t0"], trip.t0), t1=min(r["t1"] + 5, trip.t1)) for r in oruns if r["t1"] + 5 > trip.t0 and r["t0"] < trip.t1]
+    runs = sorted(({"from": hhmmss(r["t0"]), "to": hhmmss(r["t1"]), "dur_s": round(r["t1"] - r["t0"]),
                     "km0": round(min(trip.locate(r["t0"])[0], trip.locate(r["t1"])[0]), 1),
                     "km1": round(max(trip.locate(r["t0"])[0], trip.locate(r["t1"])[0]), 1), "n": r["n"]}
                    for r in clipped), key=lambda r: -r["dur_s"])
@@ -343,7 +347,7 @@ def build_model(dirs, route, th):
     total = route["km"][-1]
     # 全ての便を外しても、地図と表は作る。会議の段階は根拠の無い「データ無し」になる
     # 根拠に使う便は、計測があり、判定から外していない便だけ。計測していない便を「N 便の観測」に数えないため
-    observed = {t["id"] for t in out if t["probes"]["n"] + t["probes"]["dwell_n"] > 0}
+    observed = {t["id"] for t in out if t["probes"]["n"] + t["probes"]["dwell_n"] > 0 or t["mins"]}   # ping だけで判定できた便も含める
     used = [tr for tr in trips if not tr.exclude and tr.id in observed]
     per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out if t["id"] in {tr.id for tr in used}}
     # 便ごとの段階を合わせる。観測のある全ての便で満たした段階（最も低い段階）をとり、何便で観測したかを残す

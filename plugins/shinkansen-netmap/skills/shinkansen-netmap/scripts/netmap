@@ -88,7 +88,7 @@ def main():
             cmd_plan(a)
     except ActionError as e:
         fail(e)
-    except (ValueError, KeyError, TypeError, OSError) as e:
+    except (ValueError, KeyError, TypeError, OSError, IndexError, AttributeError) as e:
         # 書式の違う引数や壊れた JSON でも、Python のエラーの羅列ではなく次に取れる手段を返す
         fail(ActionError(f"netmap {a.cmd} を実行する", f"入力を読めなかった（{type(e).__name__}: {e}）",
                          ["時刻は HH:MM、便の名前と駅名は --help のとおりに書いているか確かめる",
@@ -123,7 +123,7 @@ def cmd_build(a):
         if t["observed"]:
             w0, w1 = (secs(x) for x in t["window"])
             o0, o1 = (secs(x) for x in t["observed"])
-            if o0 - w0 > 300 or w1 - o1 > 300:
+            if o0 - w0 >= 300 or w1 - o1 >= 300:
                 out(f"  注意: 記録 {t['observed'][0]}〜{t['observed'][1]} が乗車時間 {t['window'][0]}〜{t['window'][1]} より 5 分以上内側にある。"
                     "時刻表の日付・時刻のずれか、計測の始め忘れ・止め早めかを確かめる")
         coarse = sum(m["coarse"] for m in t["mins"])

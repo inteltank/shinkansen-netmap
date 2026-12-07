@@ -146,6 +146,15 @@ class TestModel(unittest.TestCase):
             self.assertEqual(mins[10]["lv"], 1)
             self.assertEqual(mins[9]["lv"], 2)
 
+    def test_leading_hole_in_minute(self):
+        # 分の先頭で ping が 3 秒欠けた分は、途切れが無かったと言えないので音声会議以上にしない
+        start = epoch(DATE, "10:00")
+        pings = [{"t": start + i, "rtt": 80.0} for i in range(3600) if not (60 <= i < 63)]
+        L = {"probes": [], "pings": pings, "speeds": [{"dir": d, "t0": start + i, "t1": start + i + 5, "complete": True, "mbps": 5.0}
+                                                       for i in range(0, 3600, 30) for d in ("dl", "ul")], "sims": [], "works": []}
+        mins = minutes(self.trip, L, self.th, [], ping_runs(pings))
+        self.assertEqual((mins[0]["lv"], mins[1]["lv"]), (3, 1))   # 上り下り 5Mbps でもビデオ会議にしない
+
     def test_trip_name_must_be_one_folder(self):
         from netmap_lib.common import trip_dir
         for bad in ("../x", "./trip", "/abs", ""):
@@ -181,6 +190,21 @@ class TestPlan(unittest.TestCase):
         # 停車中は判定していないのでデータ無しになり、枠は停車をまたいでつながらない
         mins, _ = timeline(self.model(), self.stations(), "東京", "京都", 600, 732)
         self.assertTrue(all(x["lv"] is None for x in mins if x["stop"]))
+
+    def test_window_ends_at_arrival(self):
+        # 10:00 発・10:14:30 着の 14 分半の乗車に、15 分の枠を出さない
+        model = {"meet_km": [{"k": k, "lv": 3, "n": 2} for k in range(401)], "profile": {"run": {"東京-名古屋": 14.5}, "dwell": {}}}
+        mins, _ = timeline(model, self.stations(), "東京", "名古屋", 600, 614.5)
+        self.assertEqual(mins[-1]["end"], 614.5)
+        self.assertEqual(windows(mins, 3, 15), [])
+
+    def test_short_dwell_cuts_window(self):
+        # 1 分に満たない停車でも、停車と重なる分はデータ無しになり、枠は停車をまたいでつながらない
+        model = {"meet_km": [{"k": k, "lv": 3, "n": 2} for k in range(401)],
+                 "profile": {"run": {"東京-名古屋": 10.25, "名古屋-京都": 10.25}, "dwell": {"名古屋": 0.5}}}
+        mins, _ = timeline(model, self.stations(), "東京", "京都", 600, 621)
+        self.assertTrue(any(x["stop"] == "名古屋" and x["lv"] is None for x in mins))
+        self.assertEqual(windows(mins, 3, 15), [])
 
     def test_passing_station_gets_no_dwell(self):
         # 観測した便が止まっていない駅（静岡）では時間を配らない

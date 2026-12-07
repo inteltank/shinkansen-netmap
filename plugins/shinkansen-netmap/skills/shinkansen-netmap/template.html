@@ -168,8 +168,8 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
 (function () {
   const ST = R.stations, names = ST.map(s => s.name), kmOf = Object.fromEntries(ST.map(s => [s.name, s.km]));
   const MK = Object.fromEntries(D.meet_km.map(m => [m.k, m]));
-  const toMin = s => { const [h, m, x] = s.split(':').map(Number); return h * 60 + m + (x || 0) / 60; };   // HH:MM か HH:MM:SS
-  const hm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m % 60)).padStart(2, '0')}`;
+  const toMin = s => { if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(s || '')) return NaN; const [h, m, x] = s.split(':').map(Number); return h * 60 + m + (x || 0) / 60; };   // HH:MM か HH:MM:SS
+  const hm = m => { m = Math.floor(m + 1e-9); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
   const fill = (id, v) => { document.getElementById(id).innerHTML = names.map(n => `<option${n === v ? ' selected' : ''}>${esc(n)}</option>`).join(''); };
   const setTrip = t => { const a = t.stops[0], b = t.stops.at(-1); fill('m-from', a.name); fill('m-to', b.name);
     document.getElementById('m-dep').value = a.dep; document.getElementById('m-arr').value = b.arr; run(); };
@@ -186,35 +186,38 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
       const a = path[k], b = path[k + 1], key = [a, b].sort((x, y) => kmOf[x] - kmOf[y]).join('-');
       legs.push({ a, b, run: D.profile.run[key] ?? Math.abs(kmOf[b] - kmOf[a]) / 3.8, dwell: k < path.length - 2 ? (D.profile.dwell[b] ?? 1) : 0 });
     }
-    const scale = (arr - dep) / legs.reduce((s, l) => s + l.run + l.dwell, 0), mins = [];
+    const scale = (arr - dep) / legs.reduce((s, l) => s + l.run + l.dwell, 0), runs = [], dwells = [], mins = [];
     let t = dep;
-    legs.forEach(l => {
-      const r = l.run * scale, w = l.dwell * scale, t0 = t;
-      const at = x => kmOf[l.a] + (kmOf[l.b] - kmOf[l.a]) * Math.min(Math.max((x - t0) / r, 0), 1);
-      for (let m = Math.ceil(t0); m < t0 + r; m++) mins.push({ m, km: at(m + .5), span: [at(m), at(m + 1)].sort((a, b) => a - b), sec: `${l.a}〜${l.b}`, stop: null });
-      t += r;
-      for (let m = Math.ceil(t); m < t + w; m++) mins.push({ m, km: kmOf[l.b], span: null, sec: `${l.b} 停車中`, stop: l.b });
-      t += w;
-    });
-    // 走行中の 1 分は、その 1 分に走る範囲の km の最も悪い段階をとり、観測の無い km があればデータ無し。停車中は判定していないのでデータ無し（plan.py と同じ）
-    mins.forEach(x => { const es = [];
-      if (x.span) for (let k = Math.floor(x.span[0]); k <= Math.floor(x.span[1]); k++) es.push(MK[k]); else es.push(undefined);
-      const ok = es.every(e => e); x.lv = ok ? Math.min(...es.map(e => e.lv)) : null; x.n = ok ? Math.min(...es.map(e => e.n)) : 0; });
+    legs.forEach(l => { const r = l.run * scale, w = l.dwell * scale;
+      runs.push([t, t + r, kmOf[l.a], kmOf[l.b], `${l.a}〜${l.b}`]); t += r;
+      if (w > 0) { dwells.push([t, t + w, l.b]); t += w; } });
+    const at = x => { for (const [a0, a1, k0, k1, sec] of runs) if (a0 <= x && x <= a1) return [k0 + (k1 - k0) * (x - a0) / (a1 - a0), sec];
+      const r = x > runs.at(-1)[1] ? runs.at(-1) : runs[0]; return [x > runs.at(-1)[1] ? r[3] : r[2], r[4]]; };
+    for (let m = Math.ceil(dep); m < Math.ceil(arr); m++) {
+      const lo = m, hi = Math.min(m + 1, arr);   // 最後の分は到着で終わる（plan.py と同じ）
+      const d = dwells.find(([s0, s1]) => s0 < hi && s1 > lo);
+      // 停車と少しでも重なる分はデータ無し。走行中の 1 分は、その 1 分に走る範囲の km の最も悪い段階をとり、観測の無い km があればデータ無し
+      if (d) { mins.push({ m, end: hi, km: kmOf[d[2]], sec: `${d[2]} 停車中`, stop: d[2], lv: null, n: 0 }); continue; }
+      const [kl, sec] = at(lo), [kh] = at(hi), es = [];
+      for (let k = Math.floor(Math.min(kl, kh)); k <= Math.floor(Math.max(kl, kh)); k++) es.push(MK[k]);
+      const ok = es.every(e => e);
+      mins.push({ m, end: hi, km: at((lo + hi) / 2)[0], sec, stop: null, lv: ok ? Math.min(...es.map(e => e.lv)) : null, n: ok ? Math.min(...es.map(e => e.n)) : 0 });
+    }
     return { mins, scale };
   }
   function windows(mins, L) {
     const head = x => x.stop || x.sec.split('〜')[0], tail = x => x.stop || x.sec.split('〜')[1], out = [];
-    let s = null;
-    const flush = end => { if (s !== null && end - s >= WIN) { const ms = mins.filter(x => x.m >= s && x.m < end);
-      out.push({ s, e: end, from: head(ms[0]), to: tail(ms.at(-1)), min_n: Math.min(...ms.map(x => x.n)), L }); } s = null; };
-    mins.forEach(x => { if (x.lv != null && x.lv >= L) { if (s === null) s = x.m; } else flush(x.m); });
-    if (mins.length) flush(mins.at(-1).m + 1);
+    let run = [];
+    const flush = () => { if (run.length && run.at(-1).end - run[0].m >= WIN)
+      out.push({ s: run[0].m, e: run.at(-1).end, from: head(run[0]), to: tail(run.at(-1)), min_n: Math.min(...run.map(x => x.n)), L }); run = []; };
+    mins.forEach(x => { if (x.lv != null && x.lv >= L) run.push(x); else flush(); });
+    flush();
     return out;
   }
   function run() {
     const from = document.getElementById('m-from').value, to = document.getElementById('m-to').value;
     const dv = document.getElementById('m-dep').value, av = document.getElementById('m-arr').value, res = document.getElementById('m-result');
-    if (!dv || !av || from === to || toMin(av) <= toMin(dv)) { res.innerHTML = '<p class="pending">乗車駅と降車駅を別にして、到着を発車より後にしてください。</p>'; return; }
+    if (!dv || !av || from === to || isNaN(toMin(dv)) || isNaN(toMin(av)) || toMin(av) <= toMin(dv)) { res.innerHTML = '<p class="pending">乗車駅と降車駅を別にして、到着を発車より後にしてください。</p>'; return; }
     const { mins, scale } = timeline(from, to, toMin(dv), toMin(av));
     const video = windows(mins, 3), W = [...video, ...windows(mins, 2).filter(w => !video.some(v => v.s <= w.s && v.e >= w.e))].sort((a, b) => a.s - b.s);
     const n = mins.length, cnt = l => mins.filter(x => x.lv === l).length, nd = mins.filter(x => x.lv == null).length;
