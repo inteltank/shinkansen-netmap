@@ -146,7 +146,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const R = D.route, KM = R.km, TOTAL = KM[KM.length - 1], TH = D.th, LVN = TH.meeting.levels, WIN = TH.window_min;
 const pct = (a, b) => b ? (100 * a / b).toFixed(0) + '%' : '–';
 const fmt = (x, d = 1) => x == null ? '–' : x.toFixed(d);
-const has = t => t.probes.n + t.probes.dwell_n > 0;
+const has = t => t.probes.n + t.probes.dwell_n > 0 || t.mins.length > 0;   // ping だけで判定できた便も計測ありとする
 const secOf = s => { const [h, m, x] = s.split(':').map(Number); return h * 3600 + m * 60 + (x || 0); };
 const evid = n => n >= 2 ? `${n} 便で観測` : '1 便だけの観測';
 
@@ -186,11 +186,12 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
       const a = path[k], b = path[k + 1], key = [a, b].sort((x, y) => kmOf[x] - kmOf[y]).join('-');
       legs.push({ a, b, run: D.profile.run[key] ?? Math.abs(kmOf[b] - kmOf[a]) / 3.8, dwell: k < path.length - 2 ? (D.profile.dwell[b] ?? 1) : 0 });
     }
-    const scale = (arr - dep) / legs.reduce((s, l) => s + l.run + l.dwell, 0), runs = [], dwells = [], mins = [];
+    // 足す順序と丸めを plan.py とそろえる
+    const scale = (arr - dep) / legs.reduce((s, l) => s + l.run + l.dwell, 0), runs = [], dwells = [], mins = [], q = x => Math.round(x * 1e6) / 1e6;
     let t = dep;
     legs.forEach(l => { const r = l.run * scale, w = l.dwell * scale;
-      runs.push([t, t + r, kmOf[l.a], kmOf[l.b], `${l.a}〜${l.b}`]); t += r;
-      if (w > 0) { dwells.push([t, t + w, l.b]); t += w; } });
+      runs.push([q(t), q(t + r), kmOf[l.a], kmOf[l.b], `${l.a}〜${l.b}`]); t += r;
+      if (w > 0) { dwells.push([q(t), q(t + w), l.b]); t += w; } });
     const at = x => { for (const [a0, a1, k0, k1, sec] of runs) if (a0 <= x && x <= a1) return [k0 + (k1 - k0) * (x - a0) / (a1 - a0), sec];
       const r = x > runs.at(-1)[1] ? runs.at(-1) : runs[0]; return [x > runs.at(-1)[1] ? r[3] : r[2], r[4]]; };
     for (let m = Math.ceil(dep); m < Math.ceil(arr); m++) {

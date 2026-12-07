@@ -37,15 +37,20 @@ def timeline(model, stations, frm, to, dep, arr):
         key = "-".join(sorted([a, b], key=lambda x: km[x]))
         legs.append({"a": a, "b": b, "run": model["profile"]["run"].get(key, abs(km[b] - km[a]) / 3.8),
                      "dwell": model["profile"]["dwell"].get(b, 1) if n < len(path) - 2 else 0})
-    scale = (arr - dep) / sum(l["run"] + l["dwell"] for l in legs)
+    # 足す順序と丸めを JS とそろえる。浮動小数の誤差で、停車の境目の分が Python と JS で 1 分ずれないため
+    total = 0
+    for l in legs:
+        total = total + l["run"] + l["dwell"]
+    scale = (arr - dep) / total
+    q = lambda x: round(x * 1e6) / 1e6
     # 走る区間と停車の区間を、時刻で並べる
     runs, dwells, t = [], [], dep
     for l in legs:
         r, w = l["run"] * scale, l["dwell"] * scale
-        runs.append((t, t + r, km[l["a"]], km[l["b"]], f"{l['a']}〜{l['b']}"))
+        runs.append((q(t), q(t + r), km[l["a"]], km[l["b"]], f"{l['a']}〜{l['b']}"))
         t += r
         if w > 0:
-            dwells.append((t, t + w, l["b"]))
+            dwells.append((q(t), q(t + w), l["b"]))
             t += w
 
     def at(x):
