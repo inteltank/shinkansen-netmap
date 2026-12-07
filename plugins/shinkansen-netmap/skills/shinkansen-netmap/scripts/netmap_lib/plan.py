@@ -42,7 +42,7 @@ def timeline(model, stations, frm, to, dep, arr):
     for l in legs:
         total = total + l["run"] + l["dwell"]
     scale = (arr - dep) / total
-    q = lambda x: round(x * 1e6) / 1e6
+    q = lambda x: math.floor(x * 1e6 + 0.5) / 1e6   # JS の Math.round と同じく、中間の値を大きい側へ丸める
     # 走る区間と停車の区間を、時刻で並べる
     runs, dwells, t = [], [], dep
     for l in legs:
