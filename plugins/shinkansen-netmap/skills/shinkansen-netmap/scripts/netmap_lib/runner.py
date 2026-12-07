@@ -33,13 +33,13 @@ def _entry(pid):
 
 def _alive(kind, e, d):
     """記録した計測が今も動いているかを確かめる。PID が別のプロセスに使い回されていても、無関係なプロセスを止めないため"""
-    if not isinstance(e, dict):
-        return False
+    # 古い形式の run.json は PID だけの整数。起動した時刻は照合できないので、コマンドラインだけで見分ける
+    e = e if isinstance(e, dict) else {"pid": e, "lstart": None}
     try:
         os.kill(e["pid"], 0)
     except OSError:
         return False
-    if _ps(e["pid"], "lstart") != e.get("lstart"):
+    if e["lstart"] is not None and _ps(e["pid"], "lstart") != e["lstart"]:
         return False
     cmd = _ps(e["pid"], "command")
     return cmd.startswith("caffeinate -i -t") if kind == "caffeinate" else ("_probe" in cmd and f"--dir {d} " in cmd + " ")
