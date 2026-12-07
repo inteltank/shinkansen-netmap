@@ -35,6 +35,12 @@ def load_thresholds(path=None):
     th = json.load(open(p, encoding="utf-8"))
     texts = th["meeting"]["levels"] + th["meeting"].get("sources", []) + [v[k] for v in th["work"].values() for k in ("label", "why")]
     bad = [t for t in texts if re.search(r"[<>&\"']", str(t))] + [k for k in th["work"] if not re.fullmatch(r"[a-z_]+", k)]
+    # 数値の欄は数値か null だけを許す。ページに文字として出るので、文字列を入れると HTML として働く
+    nums = [th[k] for k in ("slow_s", "probe_gap_s", "smooth_km", "window_min")]
+    nums += [v[k] for v in th["work"].values() for k in ("outage_s", "ul", "dl")]
+    nums += [r[k] for r in th["meeting"]["rules"].values() for k in ("ul", "dl", "gap_s", "rtt_ms", "loss")]
+    bad += [n for n in nums if n is not None and (isinstance(n, bool) or not isinstance(n, (int, float)))]
+    bad += [] if isinstance(th["window_min"], int) and th["window_min"] > 0 else ["window_min"]
     if bad or len(th["meeting"]["levels"]) != 4:
         raise ActionError("判定の基準を読む", f"{p} に使えない値がある: {bad or '段階は 4 つ'}",
                           ["段階名・説明から < > & \" ' を除き、work の鍵を英小文字と _ にする。段階は 4 つにする"])

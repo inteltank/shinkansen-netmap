@@ -3,7 +3,7 @@ import json, os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from netmap_lib.common import ActionError, epoch, load_thresholds, read_tsv  # noqa: E402
-from netmap_lib.model import Trip, km_levels, load_logs, minutes, outage_runs, ping_runs  # noqa: E402
+from netmap_lib.model import Trip, build_model, km_levels, load_logs, minutes, outage_runs, ping_runs  # noqa: E402
 from netmap_lib.plan import timeline, windows  # noqa: E402
 from netmap_lib.prepare import simplify_ring  # noqa: E402
 
@@ -32,14 +32,18 @@ class TestReading(unittest.TestCase):
             open(os.path.join(d, "http.tsv"), "a").write("2\t0\t204\n")
             self.assertEqual(len(load_logs([d])["probes"]), 1)
 
-    def test_reject_html_in_level_names(self):
-        th = load_thresholds()
-        th["meeting"]["levels"][0] = "<img src=x>"
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "th.json")
-            json.dump(th, open(p, "w"))
-            with self.assertRaises(ActionError):
-                load_thresholds(p)
+    def test_reject_html_in_thresholds(self):
+        # 段階名にも数値の欄にも、ページで HTML として働く値を入れられない
+        for edit in (lambda th: th["meeting"]["levels"].__setitem__(0, "<img src=x>"),
+                     lambda th: th.__setitem__("window_min", "<img src=x>")):
+            th = load_thresholds()
+            edit(th)
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "th.json")
+                with open(p, "w") as f:
+                    json.dump(th, f)
+                with self.assertRaises(ActionError):
+                    load_thresholds(p)
 
 
 class TestBasemap(unittest.TestCase):
@@ -60,6 +64,37 @@ class TestModel(unittest.TestCase):
         with self.assertRaises(ActionError):
             Trip({"id": "b", "label": "逆転号", "date": DATE,
                   "stops": [{"name": "東京", "dep": "23:50"}, {"name": "名古屋", "arr": "00:30"}]}, ST_KM, "s", None)
+
+    def test_reject_zero_running_time(self):
+        with self.assertRaises(ActionError):
+            Trip({"id": "z", "label": "零号", "date": DATE,
+                  "stops": [{"name": "東京", "arr": "09:59", "dep": "10:00"}, {"name": "名古屋", "arr": "10:00", "dep": "10:01"}]}, ST_KM, "s", None)
+
+    def test_excluded_trip_logs_stay_out(self):
+        # 判定から外した便のフォルダのログは、時刻が重なっても他の便の判定に混ざらない。全便を外しても組み立てられる
+        route = {"km": [0.0, 300.0], "stations": [{"name": n, "km": k} for n, k in ST_KM.items() if k <= 300]}
+        with tempfile.TemporaryDirectory() as root:
+            dirs = []
+            for name, rtt, exclude in (("a", 80, None), ("b", "", "制限の疑い")):
+                d = os.path.join(root, name)
+                os.makedirs(d)
+                start = epoch(DATE, "10:00")
+                write(d, "ping.tsv", "epoch\trtt_ms", [(start + i, rtt) for i in range(3600)])
+                write(d, "http.tsv", "epoch\texit\thttp\tdns_s\tconnect_s\ttls_s\tttfb_s\ttotal_s\tspeedtest",
+                      [(start + i, 0, 204, 0, 0, 0, 0, 0.3, 0) for i in range(0, 3600, 5)])
+                tt = {"trips": [{"id": "t", "label": name, "date": DATE, "exclude": exclude,
+                                 "stops": [{"name": "東京", "dep": "10:00"}, {"name": "名古屋", "arr": "11:00"}]}]}
+                json.dump(tt, open(os.path.join(d, "timetable.json"), "w"), ensure_ascii=False)
+                dirs.append(d)
+            m = build_model(dirs, route, self.th)
+            self.assertEqual(m["n_trips"], 1)
+            self.assertNotIn(0, {x["lv"] for x in m["meet_km"]})   # 全部ロスの便 b は、a の判定に入らない
+            for d in dirs:
+                tt = json.load(open(os.path.join(d, "timetable.json")))
+                tt["trips"][0]["exclude"] = "外す"
+                json.dump(tt, open(os.path.join(d, "timetable.json"), "w"), ensure_ascii=False)
+            m = build_model(dirs, route, self.th)
+            self.assertEqual((m["n_trips"], m["meet_km"], len(m["trips"])), (0, [], 2))
 
     def test_ping_loss_across_minute_boundary(self):
         t0 = epoch(DATE, "10:00:58")

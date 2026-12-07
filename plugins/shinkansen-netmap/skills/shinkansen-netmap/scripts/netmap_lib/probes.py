@@ -68,7 +68,8 @@ def run_ping(d, until):
         # -t で ping 自身が終わる時刻を決める。出力が途切れて読み待ちのままでも、止める時刻を過ぎて残らないため。
         # macOS の ping は -t に 3600 秒までしか受け付けないので、1 時間ずつ起動し直す
         secs = max(1, min(3600, int(until - time.time())))
-        p = subprocess.Popen(["ping", "-i", "1", "-t", str(secs), "1.1.1.1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # ping の警告（送信の失敗など）は計測の .err にそのまま流す。回線が切れている間も ping は続くので、警告で計測を止めない
+        p = subprocess.Popen(["ping", "-i", "1", "-t", str(secs), "1.1.1.1"], stdout=subprocess.PIPE, text=True)
         try:
             for line in p.stdout:
                 m = re.search(r"time=([\d.]+) ms", line)
@@ -78,10 +79,8 @@ def run_ping(d, until):
                     log.write(f"{time.time():.3f}", "")
         finally:
             p.terminate()
-            err = p.stderr.read()
             p.wait()
-        if err.strip():
-            raise RuntimeError(f"ping が止まった: {err.strip()}")
+        time.sleep(1)   # ping がすぐ終わる状態でも、起動し直しを空回りさせない
 
 
 def _loop(kind, until, step):

@@ -161,7 +161,7 @@ function slice(k0, k1) { const o = [ptAt(k0)]; for (let i = idxAt(k0); i < KM.le
 
 /* 見出し */
 if (D.title) { document.getElementById('title').textContent = D.title; document.title = D.title; }
-document.getElementById('sub').textContent = `${D.dates.join('・')}　${D.trips.map(t => `${t.label}（${t.stops[0].name} ${t.stops[0].dep}→${t.stops.at(-1).name} ${t.stops.at(-1).arr}）`).join('／')}　回線: ${D.networks.join('・') || '未記録'}　更新 ${D.generated}`;
+document.getElementById('sub').textContent = `${D.all_dates.join('・')}　${D.trips.map(t => `${t.label}（${t.stops[0].name} ${t.stops[0].dep}→${t.stops.at(-1).name} ${t.stops.at(-1).arr}）`).join('／')}　回線: ${D.all_networks.join('・') || '未記録'}　更新 ${D.generated}`;
 document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻を入れると、どの時間帯なら会議できそうかを出します。${D.dates.join('・')} に ${D.networks.join('・') || '記録の無い回線'} で観測した ${D.n_trips} 便を、東京からの距離で当てはめたものです。薄い色は 1 便だけの観測です。別の日・別の便・別の回線には参考として使ってください。`;
 
 /* 会議できる時間帯（plan.py と同じ計算） */
@@ -217,7 +217,7 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
     const line = w => `${hm(w.s)}〜${hm(w.e)}（${w.from}〜${w.to}）は${LVN[w.L]}の候補です（${evid(w.min_n)}。${WIN} 分の会議なら ${hm(w.s)}〜${hm(w.e - WIN)} に始められます）`;
     // 枠の外の時間は、段階ごとの分をそのまま言う。不可やデータ無しの時間を「軽い Web・チャットまで」と言い換えないため
     const rest = mins.filter(x => !W.some(w => w.s <= x.m && x.m < w.e)), rc = l => rest.filter(x => x.lv === l).length;
-    const restTxt = [[1, LVN[1]], [0, LVN[0]], [null, 'データ無し']].filter(([l]) => rc(l)).map(([l, name]) => `${name} ${rc(l)} 分`).join('・');
+    const restTxt = [[3, `${LVN[3]}（${WIN} 分に満たない）`], [2, `${LVN[2]}（${WIN} 分に満たない）`], [1, LVN[1]], [0, LVN[0]], [null, 'データ無し']].filter(([l]) => rc(l)).map(([l, name]) => `${name} ${rc(l)} 分`).join('・');
     const say = `${from} ${dv} → ${to} ${av} の新幹線: ` + (W.length ? W.map(line).join('。') + '。' : `${WIN} 分以上続けて会議できる時間帯は見込めません。`) + (restTxt ? `枠の外は ${restTxt} です。` : '') + `（${D.dates.join('・')} の ${D.n_trips} 便の観測から。回線: ${D.networks.join('・') || '未記録'}）`;
     let lastSt = -99, alt = false;
     const axis = mins.map((x, i) => { if (!x.stop || (i > 0 && mins[i - 1].stop === x.stop)) return '';

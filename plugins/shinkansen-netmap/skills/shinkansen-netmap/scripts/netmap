@@ -131,7 +131,7 @@ def cmd_plan(a):
     out(f"  根拠: {basis}")
     # 伝える用の一文。ページの会議の段の文と同じ組み立て。枠の外は段階ごとの分をそのまま言う
     rest = [x for x in r["mins"] if not any(w["s"] <= x["m"] < w["e"] for w in r["windows"])]
-    rest_txt = "・".join(f"{name} {n_} 分" for lv_, name in ((1, lv[1]), (0, lv[0]), (None, "データ無し"))
+    rest_txt = "・".join(f"{name} {n_} 分" for lv_, name in ((3, f"{lv[3]}（{th['window_min']} 分に満たない）"), (2, f"{lv[2]}（{th['window_min']} 分に満たない）"), (1, lv[1]), (0, lv[0]), (None, "データ無し"))
                         for n_ in [sum(x["lv"] == lv_ for x in rest)] if n_)
     W = th["window_min"]
     head = "。".join(f"{hm(w['s'])}〜{hm(w['e'])}（{w['from']}〜{w['to']}）は{lv[w['L']]}の候補です"

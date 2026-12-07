@@ -22,18 +22,27 @@ def _until(s):
     return t.timestamp()
 
 
-def _cmd(pid):
-    return subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+def _ps(pid, field):
+    return subprocess.run(["ps", "-p", str(pid), "-o", field + "="], capture_output=True, text=True).stdout.strip()
 
 
-def _alive(kind, pid, d):
-    """その PID が今もこの便の計測かを確かめる。PID が別のプロセスに使い回されていても、無関係なプロセスを止めないため"""
+def _entry(pid):
+    """run.json に残す、そのプロセスを見分ける情報。PID と起動した時刻の組で 1 つに決まる"""
+    return {"pid": pid, "lstart": _ps(pid, "lstart")}
+
+
+def _alive(kind, e, d):
+    """記録した計測が今も動いているかを確かめる。PID が別のプロセスに使い回されていても、無関係なプロセスを止めないため"""
+    if not isinstance(e, dict):
+        return False
     try:
-        os.kill(pid, 0)
+        os.kill(e["pid"], 0)
     except OSError:
         return False
-    cmd = _cmd(pid)
-    return cmd.startswith("caffeinate -i -t") if kind == "caffeinate" else ("_probe" in cmd and d in cmd)
+    if _ps(e["pid"], "lstart") != e.get("lstart"):
+        return False
+    cmd = _ps(e["pid"], "command")
+    return cmd.startswith("caffeinate -i -t") if kind == "caffeinate" else ("_probe" in cmd and f"--dir {d} " in cmd + " ")
 
 
 def _run(d):
@@ -57,7 +66,8 @@ def latest():
     return max(ds, key=lambda x: os.path.getmtime(os.path.join(DATA_ROOT, x, "meta.json"))) if ds else None
 
 
-def _kill(kind, pid):
+def _kill(kind, e):
+    pid = e["pid"] if isinstance(e, dict) else e
     try:
         if kind == "caffeinate":
             os.kill(pid, signal.SIGTERM)
@@ -95,13 +105,13 @@ def start(name, until=None, network=None, light=False):
         entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "netmap")
         for k in kinds:
             err = open(os.path.join(d, k + ".err"), "a")
-            started[k] = subprocess.Popen([sys.executable, entry, "_probe", k, "--dir", d, "--until", str(int(end))],
-                                          stdin=subprocess.DEVNULL, stdout=err, stderr=err, start_new_session=True).pid
+            started[k] = _entry(subprocess.Popen([sys.executable, entry, "_probe", k, "--dir", d, "--until", str(int(end))],
+                                                 stdin=subprocess.DEVNULL, stdout=err, stderr=err, start_new_session=True).pid)
         # 計測の間 Mac がアイドルで眠らないようにする。止める時刻まで効き、蓋を閉じると止まる
         # 出力を捨てる。呼び出し元の端末やパイプを握ったまま残ると、パイプの先が止める時刻まで待ち続けるため
-        started["caffeinate"] = subprocess.Popen(["caffeinate", "-i", "-t", str(max(1, int(end - time.time())))],
-                                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                                 start_new_session=True).pid
+        started["caffeinate"] = _entry(subprocess.Popen(["caffeinate", "-i", "-t", str(max(1, int(end - time.time())))],
+                                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                        start_new_session=True).pid)
         _write_json(os.path.join(d, "run.json"), started)
         _write_json(meta_p, meta)
     except BaseException:
@@ -170,6 +180,8 @@ def _tail(path, since):
     with open(path) as f:
         for l in f.readlines()[1:]:
             r = l.rstrip("\n").split("\t")
+            if len(r) < 2:
+                continue   # 書きかけの末尾の行
             try:
                 if float(r[0] if r[0] not in ("dl", "ul") else r[1]) >= since:
                     out_.append(r)

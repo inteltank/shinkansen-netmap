@@ -75,7 +75,7 @@ def load_trips(dirs, st_km):
             if missing:
                 raise ActionError("時刻表から位置を推定する", f"{spec['label']} の駅 {missing} が線路の駅に無い",
                                   ["駅名を線路の駅（netmap prepare の出力）に合わせる"])
-            trips.append(Trip(spec, st_km, os.path.basename(d.rstrip("/")), net))
+            trips.append(Trip(spec, st_km, os.path.basename(d.rstrip("/")), net, d))
         sources.append(tt.get("source", ""))
         networks.append(net)
     if not trips:
@@ -85,8 +85,9 @@ def load_trips(dirs, st_km):
 
 
 class Trip:
-    def __init__(self, spec, st_km, session, network):
+    def __init__(self, spec, st_km, session, network, folder=None):
         self.id = f"{session}:{spec['id']}"
+        self.folder = folder
         self.label, self.car, self.date, self.network = spec["label"], spec.get("car", ""), spec["date"], network
         # exclude に理由を書いた便は、地図と表には出すが、会議の段階と所要の比の材料には使わない。回線の条件が違う記録を混ぜないため
         self.exclude = spec.get("exclude")
@@ -98,7 +99,9 @@ class Trip:
             self.stops.append({"name": s["name"], "km": st_km[s["name"]], "arr": ta if ta is not None else td,
                                "dep": td if td is not None else ta, "arr_s": arr, "dep_s": dep})
         times = [x for s in self.stops for x in (s["arr"], s["dep"])]
-        bad = len(self.stops) < 2 or None in times or any(b < a for a, b in zip(times, times[1:])) or times[-1] <= times[0]
+        # 停車中は着と発が同じでもよいが、駅と駅の間の走行時間は正でなければならない
+        bad = (len(self.stops) < 2 or None in times or any(b < a for a, b in zip(times, times[1:]))
+               or any(b["arr"] <= a["dep"] for a, b in zip(self.stops, self.stops[1:])))
         if bad:
             raise ActionError("時刻表から位置を推定する", f"{self.label} の停車駅が 2 つ未満か、着発の時刻が順に並んでいない",
                               ["停車駅を 2 つ以上、時刻の早い順に書く", "日付をまたぐ便は扱えないので、日付の変わる前の駅で列車を分ける"])
@@ -309,18 +312,18 @@ def summarize(trip, L, th, mins, oruns):
 
 def build_model(dirs, route, th):
     st_km = {s["name"]: s["km"] for s in route["stations"]}
-    L = load_logs(dirs)
-    trips, sources, networks = load_trips(dirs, st_km)
-    oruns, pruns = outage_runs(L["probes"], th["probe_gap_s"]), ping_runs(L["pings"])
+    trips, sources, _ = load_trips(dirs, st_km)
+    # 便ごとに、その便のフォルダのログだけで判定する。時刻の重なるフォルダを重ねた時に、別の便（判定から外した便も）のログを混ぜないため
+    logs = {d: load_logs([d]) for d in dirs}
     out = []
     for tr in trips:
+        L = logs[tr.folder]
+        oruns, pruns = outage_runs(L["probes"], th["probe_gap_s"]), ping_runs(L["pings"])
         mins = minutes(tr, L, th, oruns, pruns)
         out.append(summarize(tr, L, th, mins, oruns))
     total = route["km"][-1]
+    # 全ての便を外しても、地図と表は作る。会議の段階は根拠の無い「データ無し」になる
     used = [tr for tr in trips if not tr.exclude]
-    if not used:
-        raise ActionError("会議の段階をまとめる", "全ての便が exclude で判定から外されている",
-                          ["判定に使える便の exclude を外す"])
     per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out if not t["exclude"]}
     # 便ごとの段階を合わせる。観測のある全ての便で満たした段階（最も低い段階）をとり、何便で観測したかを残す
     meet_km = []
@@ -339,8 +342,10 @@ def build_model(dirs, route, th):
         "trips": out, "meet_km": meet_km, "n_trips": len(used),
         "profile": {"run": {k: round(statistics.mean(v), 2) for k, v in run.items()},
                     "dwell": {k: round(max(1.0, statistics.mean(v)), 2) for k, v in dwell.items()}},
-        "networks": sorted({n for n in networks if n}), "timetable_sources": sorted({s for s in sources if s}),
-        "dates": sorted({t.date for t in used}),
-        "ping_from": hhmmss(L["pings"][0]["t"]) if L["pings"] else None,
-        "skipped_rows": L["skipped"],
+        # networks と dates は会議の判定の根拠（判定に使った便）。all_* はページの見出しに出す全ての便
+        "networks": sorted({t.network for t in used if t.network}), "all_networks": sorted({t.network for t in trips if t.network}),
+        "dates": sorted({t.date for t in used}), "all_dates": sorted({t.date for t in trips}),
+        "timetable_sources": sorted({s for s in sources if s}),
+        "ping_from": min((hhmmss(L["pings"][0]["t"]) for L in logs.values() if L["pings"]), default=None),
+        "skipped_rows": sum(L["skipped"] for L in logs.values()),
     }
