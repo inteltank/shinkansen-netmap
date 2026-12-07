@@ -329,11 +329,32 @@ function speedPanel(el, top, x, L0, W, R0) {
     c.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${p.t} ${p.d === 'dl' ? '下り' : '上り'} ${p.m.toFixed(2)} Mbps` })); }));
   return spH;
 }
+/* 往復の遅延: 1 分ごとの ping の中央値。会議の基準の線を引き、点に揺らぎとロスを添える。測っていない分で線を切る */
+const RTT_H = 110;
+function rttPanel(el, top, x, L0, W, R0) {
+  const r = TH.meeting.rules, all = D.trips.flatMap(t => t.mins.map(m => m.rtt).filter(v => v != null)).sort((a, b) => a - b);
+  const p95 = all.length ? all[Math.floor(all.length * .95)] : 400, ymax = Math.max(400, Math.ceil(p95 / 200) * 200);
+  const y = v => top + RTT_H - RTT_H * Math.min(v, ymax) / ymax;
+  el('text', { x: 4, y: top + 8, class: 'tick' }, 'ms');
+  for (let v = 0; v <= ymax; v += ymax / 4) { el('line', { x1: L0, x2: W - R0, y1: y(v), y2: y(v), stroke: C.line, 'stroke-dasharray': v ? '2 3' : '' }); el('text', { x: L0 - 8, y: y(v) + 3, 'text-anchor': 'end', class: 'tick' }, v); }
+  [[3, r[3].rtt_ms], [2, r[2].rtt_ms]].forEach(([l, v]) => { el('line', { x1: L0, x2: W - R0, y1: y(v), y2: y(v), stroke: C['lv' + l], 'stroke-width': 1.2 });
+    // 2 本の基準の線は近いので、音声会議の文字は線の上、ビデオ会議の文字は線の下に置く
+    el('text', { x: W - R0 - 4, y: l === 3 ? y(v) + 11 : y(v) - 3, 'text-anchor': 'end', class: 'tick', style: `fill:${C['lv' + l]}` }, `${LVN[l]}の基準 ${v}ms 未満`); });
+  D.trips.forEach((t, i) => {
+    let seg = [];
+    const flush = () => { if (seg.length > 1) el('polyline', { points: seg.join(' '), fill: 'none', stroke: TC(i), 'stroke-width': 1.3, opacity: .8 }); seg = []; };
+    t.mins.forEach((m, j) => { if (m.rtt == null || (j && t.mins[j - 1].rtt == null)) flush(); if (m.rtt == null) return;
+      const px = x(t, m), py = y(m.rtt); seg.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+      const c = el('circle', { cx: px, cy: py, r: 2.2, fill: TC(i) });
+      c.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${m.t.slice(0, 5)} 遅延の中央値 ${Math.round(m.rtt)}ms・揺らぎ ${m.jit == null ? '–' : m.jit + 'ms'}・ロス ${Math.round(m.loss * 100)}%` })); });
+    flush();
+  });
+}
 function drawTime() {
   const W = 1100, L0 = 112, R0 = 16, rowH = 16, blk = 44, top = 8;
   const dur = t => (secOf(t.window[1]) - secOf(t.window[0])) / 60, maxD = Math.max(...D.trips.map(dur));
   const xm = m => L0 + (W - L0 - R0) * m / maxD, ms = (t, s) => (secOf(s) - secOf(t.window[0])) / 60;
-  const spTop = top + D.trips.length * blk + 12, H = spTop + 130 + 30, el = svgInit(W, H);
+  const spTop = top + D.trips.length * blk + 12, rtTop = spTop + 130 + 24, H = rtTop + RTT_H + 30, el = svgInit(W, H);
   D.trips.forEach((t, i) => {
     const y0 = top + i * blk, y = y0 + 20;
     el('text', { x: L0 - 8, y: y + rowH - 4, 'text-anchor': 'end', class: 'lab', style: `fill:${TC(i)}` }, t.label.slice(0, 8));
@@ -348,11 +369,12 @@ function drawTime() {
       r.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${m.t.slice(0, 5)} 疎通 ${m.n} 回中 不通 ${m.fail}・この分にかかる不通 ${m.outage} 秒` })); });
   });
   speedPanel(el, spTop, (t, p) => xm(ms(t, p.t)), L0, W, R0);
+  rttPanel(el, rtTop, (t, m) => xm(ms(t, m.t) + .5), L0, W, R0);
   for (let m = 0; m <= maxD; m += 30) el('text', { x: xm(m), y: H - 8, 'text-anchor': 'middle', class: 'tick' }, `+${m}分`);
 }
 function drawKm() {
   const W = 1100, L0 = 112, R0 = 16, rowH = 16, top = 24, x = k => L0 + (W - L0 - R0) * k / TOTAL;
-  const spTop = top + D.trips.length * (rowH + 8) + 14, H = spTop + 130 + 30, el = svgInit(W, H);
+  const spTop = top + D.trips.length * (rowH + 8) + 14, rtTop = spTop + 130 + 24, H = rtTop + RTT_H + 30, el = svgInit(W, H);
   let lastX = -1e9;
   R.stations.forEach((s, i) => { el('line', { x1: x(s.km), x2: x(s.km), y1: 14, y2: spTop + 130, stroke: C.line });
     const end = i === R.stations.length - 1; if (!end && x(s.km) - lastX < 40) return;
@@ -362,6 +384,7 @@ function drawKm() {
     el('rect', { x: x(0), y, width: x(TOTAL) - x(0), height: rowH, fill: C.nodata, opacity: .35 });
     t.bins.forEach(b => el('rect', { x: x(b.k), y, width: Math.max(x(b.k + 1) - x(b.k), 1), height: rowH, fill: C[status(b)] })); });
   speedPanel(el, spTop, (t, p) => x(p.km), L0, W, R0);
+  rttPanel(el, rtTop, (t, m) => x((m.k0 + m.k1) / 2), L0, W, R0);
   for (let k = 0; k <= TOTAL; k += 100) el('text', { x: x(k), y: H - 8, 'text-anchor': 'middle', class: 'tick' }, k + 'km');
 }
 function setAxis(a) {
@@ -369,8 +392,8 @@ function setAxis(a) {
   document.getElementById('x-km').setAttribute('aria-pressed', String(a === 'km'));
   document.getElementById('strip-title').textContent = a === 'time' ? '時間で見る' : '東京からの距離で見る';
   document.getElementById('strip-sub').textContent = a === 'time'
-    ? '便ごとに、横軸を発車からの経過分にしています。上の帯は 1 分ごとの疎通（灰色の幅は停車中）、下は 1 回ごとの速度（●下り ○上り）。横にスクロールできます。'
-    : '便ごとの 1km ごとの疎通と、1 回ごとの速度（●下り ○上り）。横にスクロールできます。';
+    ? '便ごとに、横軸を発車からの経過分にしています。上から、1 分ごとの疎通（灰色の幅は停車中）、1 回ごとの速度（●下り ○上り）、1 分ごとの往復の遅延（ping の中央値。点を押すと揺らぎとロス）。横にスクロールできます。'
+    : '便ごとの 1km ごとの疎通、1 回ごとの速度（●下り ○上り）、1 分ごとの往復の遅延。横にスクロールできます。';
   a === 'time' ? drawTime() : drawKm();
 }
 document.getElementById('x-time').onclick = () => setAxis('time');

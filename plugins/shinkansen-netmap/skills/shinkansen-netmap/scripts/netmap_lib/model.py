@@ -154,11 +154,13 @@ def minutes(trip, L, th, oruns, pruns):
             rtts = [p["rtt"] for p in ps if p["rtt"] is not None]
             loss = 1 - len(rtts) / len(ps)
             rtt = med(rtts)
+            # 揺らぎは続けて届いた ping の遅延の差の平均。会議の音声パケットの揺らぎとは別物なので、判定には使わず表示だけにする
+            jit = round(statistics.mean(abs(x - y) for x, y in zip(rtts, rtts[1:])), 1) if len(rtts) > 2 else None
         else:
             # 1 秒の ping が無い時間は 5 秒の疎通で代える。1 回の失敗は 3 秒以上の途切れとみなす
             coarse, gap = True, outage
             loss = sum(not p["ok"] for p in pr) / len(pr)
-            rtt = None
+            rtt = jit = None
         vals = {"ul": ul, "dl": dl, "rtt_ms": rtt, "loss": loss}
 
         def check(c):
@@ -199,7 +201,7 @@ def minutes(trip, L, th, oruns, pruns):
         out.append({"t": hhmmss(w0), "k0": round(min(a[0], b[0]), 2), "k1": round(max(a[0], b[0]), 2),
                     "n": len(pr), "fail": sum(not p["ok"] for p in pr), "outage": round(outage),
                     "dl": dl, "ul": ul, "v": work, "sim": None if not sim else all(s["ok"] for s in sim), "real": real,
-                    "lv": lv, "coarse": coarse, "capped": capped, "gap": gap, "loss": round(loss, 3), "rtt": rtt})
+                    "lv": lv, "coarse": coarse, "capped": capped, "gap": gap, "loss": round(loss, 3), "rtt": rtt, "jit": jit})
     return out
 
 
