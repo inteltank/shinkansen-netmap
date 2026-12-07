@@ -11,6 +11,8 @@ An Agent Skill for Claude Code that measures connectivity on board the Shinkanse
 - 乗る予定の列車と時刻を入れると、15分以上続けて会議できる時間帯と、相手に伝える一文を出す
 - LLM・Cosense・Slack・Claude Artifactを使う作業が止まらないかも、1分ごとに判定する
 
+扱える線路は東海道・山陽新幹線（東京〜博多）で、時刻表に書ける駅はのぞみの停車駅だけです。ひかり・こだまにしか止まらない駅を含む乗車は扱えません。
+
 判定はpingとHTTPの疎通から推定したもので、会議の通信そのものを測ってはいません。位置はGPSではなく時刻表からの推定です。結果は測った回線でしか成り立ちません。
 
 ## 導入

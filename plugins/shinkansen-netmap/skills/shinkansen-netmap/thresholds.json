@@ -1,7 +1,7 @@
 {
   "slow_s": 1.0,
   "probe_gap_s": 15,
-  "smooth_km": 2,
+  "smooth_km": 3,
   "window_min": 15,
   "work": {
     "llm": {"label": "LLM（Claude Code・Codex）", "outage_s": 20, "ul": 0.1, "dl": null,

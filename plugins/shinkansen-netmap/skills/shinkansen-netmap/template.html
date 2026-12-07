@@ -168,7 +168,7 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
 (function () {
   const ST = R.stations, names = ST.map(s => s.name), kmOf = Object.fromEntries(ST.map(s => [s.name, s.km]));
   const MK = Object.fromEntries(D.meet_km.map(m => [m.k, m]));
-  const toMin = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
+  const toMin = s => { const [h, m, x] = s.split(':').map(Number); return h * 60 + m + (x || 0) / 60; };   // HH:MM か HH:MM:SS
   const hm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.round(m % 60)).padStart(2, '0')}`;
   const fill = (id, v) => { document.getElementById(id).innerHTML = names.map(n => `<option${n === v ? ' selected' : ''}>${esc(n)}</option>`).join(''); };
   const setTrip = t => { const a = t.stops[0], b = t.stops.at(-1); fill('m-from', a.name); fill('m-to', b.name);
@@ -190,12 +190,16 @@ document.getElementById('meet-sub').textContent = `乗る列車の駅と時刻�
     let t = dep;
     legs.forEach(l => {
       const r = l.run * scale, w = l.dwell * scale, t0 = t;
-      for (let m = Math.ceil(t0); m < t0 + r; m++) mins.push({ m, km: kmOf[l.a] + (kmOf[l.b] - kmOf[l.a]) * (m + .5 - t0) / r, sec: `${l.a}〜${l.b}`, stop: null });
+      const at = x => kmOf[l.a] + (kmOf[l.b] - kmOf[l.a]) * Math.min(Math.max((x - t0) / r, 0), 1);
+      for (let m = Math.ceil(t0); m < t0 + r; m++) mins.push({ m, km: at(m + .5), span: [at(m), at(m + 1)].sort((a, b) => a - b), sec: `${l.a}〜${l.b}`, stop: null });
       t += r;
-      for (let m = Math.ceil(t); m < t + w; m++) mins.push({ m, km: kmOf[l.b], sec: `${l.b} 停車中`, stop: l.b });
+      for (let m = Math.ceil(t); m < t + w; m++) mins.push({ m, km: kmOf[l.b], span: null, sec: `${l.b} 停車中`, stop: l.b });
       t += w;
     });
-    mins.forEach(x => { const e = MK[Math.floor(x.km)]; x.lv = e ? e.lv : null; x.n = e ? e.n : 0; });   // k は [k, k+1) の区間
+    // 走行中の 1 分は、その 1 分に走る範囲の km の最も悪い段階をとり、観測の無い km があればデータ無し。停車中は判定していないのでデータ無し（plan.py と同じ）
+    mins.forEach(x => { const es = [];
+      if (x.span) for (let k = Math.floor(x.span[0]); k <= Math.floor(x.span[1]); k++) es.push(MK[k]); else es.push(undefined);
+      const ok = es.every(e => e); x.lv = ok ? Math.min(...es.map(e => e.lv)) : null; x.n = ok ? Math.min(...es.map(e => e.n)) : 0; });
     return { mins, scale };
   }
   function windows(mins, L) {
@@ -346,7 +350,7 @@ function rttPanel(el, top, x, L0, W, R0) {
   D.trips.forEach((t, i) => {
     let seg = [];
     const flush = () => { if (seg.length > 1) el('polyline', { points: seg.join(' '), fill: 'none', stroke: TC(i), 'stroke-width': 1.3, opacity: .8 }); seg = []; };
-    t.mins.forEach((m, j) => { if (m.rtt == null || (j && t.mins[j - 1].rtt == null)) flush(); if (m.rtt == null) return;
+    t.mins.forEach((m, j) => { if (m.rtt == null || (j && (t.mins[j - 1].rtt == null || secOf(m.t) - secOf(t.mins[j - 1].t) > 90))) flush(); if (m.rtt == null) return;
       const px = x(t, m), py = y(m.rtt); seg.push(`${px.toFixed(1)},${py.toFixed(1)}`);
       const c = el('circle', { cx: px, cy: py, r: 2.2, fill: TC(i) });
       c.appendChild(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${t.label} ${m.t.slice(0, 5)} 遅延の中央値 ${Math.round(m.rtt)}ms・揺らぎ ${m.jit == null ? '–' : m.jit + 'ms'}・ロス ${Math.round(m.loss * 100)}%` })); });
@@ -424,7 +428,7 @@ document.getElementById('runs').innerHTML = D.trips.filter(has).map(t => `<div c
   const r = TH.meeting.rules;
   document.getElementById('notes').innerHTML = `<h2 style="color:var(--ink)">測り方と読み方</h2>
   <p>疎通: 5 秒ごとに Google の generate_204 に HTTPS で問い合わせ、3 秒で応答が無ければ不通、${TH.slow_s} 秒を超えたら遅いとしました。電波そのものではなく、その宛先に届いたかの記録です。速度: 1 分ごとに Cloudflare から 1MB を受け取り、256KB を送った時の実効速度です。取り切れなかった回も、受け取れた量 ÷ 時間で数えています。</p>
-  <p>会議の段階: ${LVN[3]}＝上り ${r[3].ul}Mbps・下り ${r[3].dl}Mbps 以上、往復の遅延の中央値 ${r[3].rtt_ms}ms 未満、ロス ${r[3].loss * 100}% 未満。${LVN[2]}＝上下 ${r[2].ul}Mbps 以上、遅延 ${r[2].rtt_ms}ms 未満、ロス ${r[2].loss * 100}% 未満。どちらも 1 秒ごとの ping で ${r[2].gap_s} 回続けて応答が無い所が無いこと。目安の出典: ${TH.meeting.sources.map(esc).join('／')}。1 秒の ping が無い時間は音声会議以上を確かめられないので「${LVN[1]}」として数えています。</p>
+  <p>会議の段階: ${LVN[3]}＝上り ${r[3].ul}Mbps・下り ${r[3].dl}Mbps 以上、往復の遅延の中央値 ${r[3].rtt_ms}ms 未満、ロス ${r[3].loss * 100}% 未満。${LVN[2]}＝上り ${r[2].ul}Mbps・下り ${r[2].dl}Mbps 以上、遅延 ${r[2].rtt_ms}ms 未満、ロス ${r[2].loss * 100}% 未満。1 秒ごとの ping で、${LVN[3]}は ${r[3].gap_s} 回、${LVN[2]}は ${r[2].gap_s} 回続けて応答が無い所が無く、記録もそれ以上空いていないこと。目安の出典: ${TH.meeting.sources.map(esc).join('／')}。1 秒の ping が無い時間は音声会議以上を確かめられないので「${LVN[1]}」として数えています。</p>
   <p>位置: GPS を使わず、時刻表の停車駅の時刻を基準に駅間を距離で按分した推定です。数 km ずれるので、前後 ${TH.smooth_km}km の中で最も悪い段階を採っています。</p>
   <p>確かめられていないこと: ping（ICMP）は会議の通信（WebRTC）そのものではありません。速度の計測が回線を使っている間の劣化も含みます。観測した回線（${esc(D.networks.join('・') || '未記録')}）以外では結果が変わります。発話できる座席かどうかは別に確かめてください。</p>
   <p>出典: ${D.credits.map(esc).join('／')}。${esc(R.note)}。</p>`;

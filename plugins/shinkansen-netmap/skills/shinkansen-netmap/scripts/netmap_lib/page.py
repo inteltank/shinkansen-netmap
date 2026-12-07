@@ -1,4 +1,5 @@
-"""地図のページ（単一の HTML）を組み立てる。Artifact は外部の CSS・画像を読めないので、Leaflet の CSS と陸地をページに埋め込む"""
+"""地図のページ（単一の HTML）を組み立てる。Artifact は外部の CSS・画像を読めないので、Leaflet の CSS と陸地をページに埋め込む。
+例外は Google Fonts の CSS で、Artifact が読み込みを許しているので外から読む"""
 import json, os
 from datetime import datetime
 
@@ -24,7 +25,7 @@ def build_page(model, th, out_path, title=None):
     }
     html = open(os.path.join(SKILL_DIR, "template.html"), encoding="utf-8").read()
     css = open(css_p, encoding="utf-8").read()
-    # 埋め込む JSON の中の < を全て < にする。データの文字列が script を閉じたり、<!-- で HTML の解釈を変えたりしないため
+    # 埋め込む JSON の中の < を全て、JSON の文字の書き方（バックスラッシュと u003c）に置き換える。データの文字列が script を閉じたり、<!-- で HTML の解釈を変えたりしないため
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     html = html.replace("/*__LEAFLET_CSS__*/", f"/* {SOURCES['leaflet_css']['credit']} */\n" + css)
     html = html.replace("/*__DATA__*/null", payload)

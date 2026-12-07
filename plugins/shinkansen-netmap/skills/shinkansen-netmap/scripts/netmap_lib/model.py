@@ -19,6 +19,10 @@ def _http(r):
 
 
 def _speed(r):
+    # サーバーが 200 以外を返した回（429 など）は回線の速さを表さないので、速度の計測として数えない。
+    # 応答が来なかった回（000、タイムアウト等）は回線が遅かった観測なので、受け取れた量 ÷ 時間で数える
+    if r["http"] not in ("200", "000"):
+        return None
     b, tt = float(r["bytes"] or 0), float(r["total_s"] or 0)
     need = DL_BYTES if r["dir"] == "dl" else UL_BYTES
     return {"dir": r["dir"], "t0": float(r["start_epoch"]), "t1": float(r["end_epoch"]),
@@ -44,14 +48,16 @@ PARSE = {
 
 
 def load_logs(dirs):
-    """便のフォルダのログを読む。計測中に書きかけの末尾の行や壊れた行は飛ばし、飛ばした数を skipped に数える"""
+    """便のフォルダのログを読む。列の数が合わない行は read_tsv が落とし、値の変換に失敗した行は飛ばして skipped に数える"""
     L = {k: [] for k in PARSE}
     L["skipped"] = 0
     for d in dirs:
         for k, (name, fn) in PARSE.items():
             for r in read_tsv(os.path.join(d, name)):
                 try:
-                    L[k].append(fn(r))
+                    x = fn(r)
+                    if x is not None:
+                        L[k].append(x)
                 except (KeyError, ValueError, TypeError, AttributeError):
                     L["skipped"] += 1
     for k in PARSE:
@@ -139,7 +145,13 @@ def outage_runs(probes, gap_s):
 def ping_runs(pings):
     """1 秒の ping の連続ロス。分に区切る前に全体で数え、分の境目をまたぐ途切れを見落とさない"""
     runs, s0, n, last = [], None, 0, None
+    prev = None
     for p in pings:
+        # 記録が 2.5 秒以上空いた所では切る。欠測をはさんだ別々のロスを 1 つの途切れにつながないため
+        if s0 is not None and prev is not None and p["t"] - prev > 2.5:
+            runs.append((s0, last, n))
+            s0, n = None, 0
+        prev = p["t"]
         if p["rtt"] is None:
             s0, n, last = (p["t"] if s0 is None else s0), n + 1, p["t"]
         elif s0 is not None:
@@ -184,11 +196,14 @@ def minutes(trip, L, th, oruns, pruns):
             rtts = [p["rtt"] for p in ps if p["rtt"] is not None]
             loss = 1 - len(rtts) / len(ps)
             rtt = med(rtts)
+            # 1 分の中で ping の記録が空いた最も長い秒数。記録の無い時間はロスではないが、途切れが無かったとも言えない
+            ts = [w0] + [p["t"] for p in ps] + [w1]
+            hole = max(b - a for a, b in zip(ts, ts[1:])) - 1
             # 揺らぎは続けて届いた ping の遅延の差の平均。会議の音声パケットの揺らぎとは別物なので、判定には使わず表示だけにする
             jit = round(statistics.mean(abs(x - y) for x, y in zip(rtts, rtts[1:])), 1) if len(rtts) > 2 else None
         else:
             # 1 秒の ping が無い時間は 5 秒の疎通で代える。1 回の失敗は 3 秒以上の途切れとみなす
-            coarse, gap = True, outage
+            coarse, gap, hole = True, outage, 0
             loss = sum(not p["ok"] for p in pr) / len(pr)
             rtt = jit = None
         vals = {"ul": ul, "dl": dl, "rtt_ms": rtt, "loss": loss}
@@ -209,18 +224,20 @@ def minutes(trip, L, th, oruns, pruns):
                     return False
             return res
 
-        lv = 0
+        # 上から順に確かめ、確かめられた最も高い段階をとる。上の段階が帯域の計測が無くて判定できなくても、下の段階は残す
+        lv, unknown = 0, False
         for level in sorted(rules, reverse=True):
             r = check(rules[level])
             if r is True:
                 lv = level
                 break
-            if r is None:
-                lv = None
-                break
+            unknown = unknown or r is None
+        if lv == 0 and unknown:
+            lv = None
         capped = False
-        if coarse and lv is not None and lv >= 2:
-            # 5 秒の疎通では「3 秒以上の途切れが無かった」と確かめられない。音声会議以上は未確認として下げる
+        if lv is not None and lv >= 2 and (coarse or hole >= rules[2]["gap_s"]):
+            # 5 秒の疎通しか無い分や、ping の記録が途切れの基準より長く空いた分は、「途切れが無かった」と確かめられない。
+            # 音声会議以上は未確認として、確かめられた段階まで下げる
             lv, capped = 1, True
         sim = [s for s in L["sims"] if w0 <= s["t"] < w1]
         real = {}
@@ -260,10 +277,12 @@ def summarize(trip, L, th, mins, oruns):
         b["slow"] += bool(p["ok"] and p["total"] > th["slow_s"])
         if p["ok"]:
             b["lat"].append(p["total"])
+    # 乗車時間の端をまたぐ不通は、端で切って残す。発車前から続く不通を「最長の不通」から落とさないため
+    clipped = [dict(r, t0=max(r["t0"], trip.t0), t1=min(r["t1"], trip.t1)) for r in oruns if r["t1"] >= trip.t0 and r["t0"] <= trip.t1]
     runs = sorted(({"from": hhmmss(r["t0"]), "to": hhmmss(r["t1"]), "dur_s": round(r["t1"] - r["t0"] + 5),
                     "km0": round(min(trip.locate(r["t0"])[0], trip.locate(r["t1"])[0]), 1),
                     "km1": round(max(trip.locate(r["t0"])[0], trip.locate(r["t1"])[0]), 1), "n": r["n"]}
-                   for r in oruns if trip.locate(r["t0"]) and trip.locate(r["t1"])), key=lambda r: -r["dur_s"])
+                   for r in clipped), key=lambda r: -r["dur_s"])
     segs = []
     for i, (a, b) in enumerate(zip(trip.stops, trip.stops[1:])):
         ps = [p for p in moving if p["loc"][1] == i]
@@ -323,8 +342,10 @@ def build_model(dirs, route, th):
         out.append(summarize(tr, L, th, mins, oruns))
     total = route["km"][-1]
     # 全ての便を外しても、地図と表は作る。会議の段階は根拠の無い「データ無し」になる
-    used = [tr for tr in trips if not tr.exclude]
-    per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out if not t["exclude"]}
+    # 根拠に使う便は、計測があり、判定から外していない便だけ。計測していない便を「N 便の観測」に数えないため
+    observed = {t["id"] for t in out if t["probes"]["n"] + t["probes"]["dwell_n"] > 0}
+    used = [tr for tr in trips if not tr.exclude and tr.id in observed]
+    per = {t["id"]: km_levels(t["mins"], total, th["smooth_km"]) for t in out if t["id"] in {tr.id for tr in used}}
     # 便ごとの段階を合わせる。観測のある全ての便で満たした段階（最も低い段階）をとり、何便で観測したかを残す
     meet_km = []
     for k in range(int(total) + 1):

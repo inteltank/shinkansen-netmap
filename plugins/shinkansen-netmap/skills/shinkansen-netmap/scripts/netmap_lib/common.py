@@ -26,6 +26,10 @@ class ActionError(Exception):
 
 
 def trip_dir(name):
+    """便のフォルダ。名前は 1 つのフォルダ名に限る。置き場の外に書いたり、./x と x を別の便として二重に起動したりしないため"""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or ""):
+        raise ActionError("便のフォルダを決める", f"便の名前「{name}」は使えない",
+                          ["英数字で始まり、英数字と . _ - だけの名前にする（例: 2026-12-24-osaka）"])
     return os.path.join(DATA_ROOT, name)
 
 
@@ -40,10 +44,13 @@ def load_thresholds(path=None):
     nums += [v[k] for v in th["work"].values() for k in ("outage_s", "ul", "dl")]
     nums += [r[k] for r in th["meeting"]["rules"].values() for k in ("ul", "dl", "gap_s", "rtt_ms", "loss")]
     bad += [n for n in nums if n is not None and (isinstance(n, bool) or not isinstance(n, (int, float)))]
-    bad += [] if isinstance(th["window_min"], int) and th["window_min"] > 0 else ["window_min"]
+    bad += [k for k in ("window_min", "smooth_km") if not (isinstance(th[k], int) and not isinstance(th[k], bool) and th[k] >= 0)]
+    # 変えてよいのは値と表示名だけ。判定のコードが鍵を名前で引くので、work の鍵の組と段階の鍵は変えられない
+    bad += [] if set(th["work"]) == {"llm", "cosense", "slack", "artifact"} else ["work の鍵"]
+    bad += [] if set(th["meeting"]["rules"]) == {"1", "2", "3"} else ["meeting.rules の鍵"]
     if bad or len(th["meeting"]["levels"]) != 4:
         raise ActionError("判定の基準を読む", f"{p} に使えない値がある: {bad or '段階は 4 つ'}",
-                          ["段階名・説明から < > & \" ' を除き、work の鍵を英小文字と _ にする。段階は 4 つにする"])
+                          ["同梱の thresholds.json を写し、値と表示名だけを変える。表示名から < > & \" ' を除き、数値の欄は数値か null にする"])
     return th
 
 

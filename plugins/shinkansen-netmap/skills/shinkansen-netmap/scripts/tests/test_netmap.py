@@ -95,6 +95,12 @@ class TestModel(unittest.TestCase):
                 json.dump(tt, open(os.path.join(d, "timetable.json"), "w"), ensure_ascii=False)
             m = build_model(dirs, route, self.th)
             self.assertEqual((m["n_trips"], m["meet_km"], len(m["trips"])), (0, [], 2))
+            # 計測の無い便は、外していなくても根拠の便に数えない
+            os.makedirs(os.path.join(root, "c"))
+            json.dump({"trips": [{"id": "t", "label": "c", "date": DATE,
+                                  "stops": [{"name": "東京", "dep": "12:00"}, {"name": "名古屋", "arr": "13:00"}]}]},
+                      open(os.path.join(root, "c", "timetable.json"), "w"), ensure_ascii=False)
+            self.assertEqual(build_model(dirs + [os.path.join(root, "c")], route, self.th)["n_trips"], 0)
 
     def test_ping_loss_across_minute_boundary(self):
         t0 = epoch(DATE, "10:00:58")
@@ -121,6 +127,32 @@ class TestModel(unittest.TestCase):
             self.assertEqual(km[150], 1)              # 前後 2km の最悪値で、境目は低い方に寄る
 
 
+    def test_hole_in_ping_record_is_not_confirmed(self):
+        # 1 分の中で ping の記録が 20 秒空いた分は、途切れが無かったと言えないので音声会議以上にしない
+        with tempfile.TemporaryDirectory() as d:
+            start = epoch(DATE, "10:00")
+            write(d, "ping.tsv", "epoch\trtt_ms", [(start + i, 80) for i in range(3600) if not 600 <= i < 620])
+            write(d, "http.tsv", "epoch\texit\thttp\tdns_s\tconnect_s\ttls_s\tttfb_s\ttotal_s\tspeedtest",
+                  [(start + i, 0, 204, 0, 0, 0, 0, 0.3, 0) for i in range(0, 3600, 5)])
+            write(d, "speed.tsv", "dir\tstart_epoch\tend_epoch\texit\thttp\tbytes\ttotal_s\tBps",
+                  [r for i in range(0, 3600, 60) for r in (("dl", start + i, start + i + 5, 0, 200, 1000000, 4, 0),
+                                                           ("ul", start + i + 5, start + i + 9, 0, 200, 262144, 4.2, 0),
+                                                           ("dl", start + i + 9, start + i + 10, 0, 429, 50, 1, 0),
+                                                           ("dl", start + i + 10, start + i + 25, 28, "000", 100000, 15, 0))])
+            L = load_logs([d])
+            self.assertEqual({s_["dir"] for s_ in L["speeds"]}, {"dl", "ul"})
+            self.assertEqual(len(L["speeds"]), 180)            # 429 の回は数えず、タイムアウト（000）の回は遅い観測として数える
+            mins = minutes(self.trip, L, self.th, outage_runs(L["probes"], 15), ping_runs(L["pings"]))
+            self.assertEqual(mins[10]["lv"], 1)
+            self.assertEqual(mins[9]["lv"], 2)
+
+    def test_trip_name_must_be_one_folder(self):
+        from netmap_lib.common import trip_dir
+        for bad in ("../x", "./trip", "/abs", ""):
+            with self.assertRaises(ActionError):
+                trip_dir(bad)
+
+
 class TestPlan(unittest.TestCase):
     def model(self):
         meet_km = [{"k": k, "lv": 2 if k < 200 else 1, "n": 2} for k in range(401)]
@@ -144,6 +176,11 @@ class TestPlan(unittest.TestCase):
         mins, scale = timeline(self.model(), self.stations(), "京都", "東京", 600, 732)
         self.assertAlmostEqual(scale, 1.0)
         self.assertEqual((mins[0]["sec"], mins[-1]["sec"]), ("京都〜名古屋", "名古屋〜東京"))
+
+    def test_dwell_minutes_have_no_level(self):
+        # 停車中は判定していないのでデータ無しになり、枠は停車をまたいでつながらない
+        mins, _ = timeline(self.model(), self.stations(), "東京", "京都", 600, 732)
+        self.assertTrue(all(x["lv"] is None for x in mins if x["stop"]))
 
     def test_passing_station_gets_no_dwell(self):
         # 観測した便が止まっていない駅（静岡）では時間を配らない

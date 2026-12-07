@@ -1,13 +1,15 @@
 """列車と時刻に、km ごとの会議の段階を当てはめて会議の枠を出す。
-template.html の JS の timeline / windows と同じ計算。片方を変えたらもう片方も変え、tests/test_plan.py で同じ結果になる事を確かめる"""
+template.html の JS の timeline / windows と同じ計算。片方を変えたらもう片方も変え、tests/test_netmap.py の TestPlan と、
+同じ列車をページの会議の段に入れた時の分の内訳で、同じ結果になる事を確かめる"""
 import math
 
 from .common import ActionError
 
 
 def to_min(s):
-    h, m = map(int, s.split(":"))
-    return h * 60 + m
+    """HH:MM か HH:MM:SS を、0 時からの分にする"""
+    p = [int(x) for x in s.split(":")]
+    return p[0] * 60 + p[1] + (p[2] / 60 if len(p) > 2 else 0)
 
 
 def hm(m):
@@ -39,18 +41,21 @@ def timeline(model, stations, frm, to, dep, arr):
     for l in legs:
         r, w, t0 = l["run"] * scale, l["dwell"] * scale, t
         m = math.ceil(t0)
+        at = lambda x: km[l["a"]] + (km[l["b"]] - km[l["a"]]) * min(max((x - t0) / r, 0), 1)
         while m < t0 + r:
-            mins.append({"m": m, "km": km[l["a"]] + (km[l["b"]] - km[l["a"]]) * (m + .5 - t0) / r, "sec": f"{l['a']}〜{l['b']}", "stop": None})
+            mins.append({"m": m, "km": at(m + .5), "span": sorted((at(m), at(m + 1))), "sec": f"{l['a']}〜{l['b']}", "stop": None})
             m += 1
         t += r
         m = math.ceil(t)
         while m < t + w:
-            mins.append({"m": m, "km": km[l["b"]], "sec": f"{l['b']} 停車中", "stop": l["b"]})
+            mins.append({"m": m, "km": km[l["b"]], "span": None, "sec": f"{l['b']} 停車中", "stop": l["b"]})
             m += 1
         t += w
     for x in mins:
-        e = mk.get(int(math.floor(x["km"])))   # meet_km の k は [k, k+1) の区間なので切り捨てで引く
-        x["lv"], x["n"] = (e["lv"], e["n"]) if e else (None, 0)
+        # 走行中の 1 分は、その 1 分に走る範囲の km（[k, k+1) の区間）の最も悪い段階をとる。1 つでも観測の無い km があればデータ無し。
+        # 停車中は判定していない（minutes が停車中の分を除く）のでデータ無し。停車中の不通をはさんで枠をつなげないため
+        es = [mk.get(k) for k in range(int(math.floor(x["span"][0])), int(math.floor(x["span"][1])) + 1)] if x["span"] else [None]
+        x["lv"], x["n"] = (min(e["lv"] for e in es), min(e["n"] for e in es)) if all(es) else (None, 0)
     return mins, scale
 
 

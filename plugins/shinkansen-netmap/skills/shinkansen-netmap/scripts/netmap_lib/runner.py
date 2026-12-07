@@ -33,8 +33,12 @@ def _entry(pid):
 
 def _alive(kind, e, d):
     """記録した計測が今も動いているかを確かめる。PID が別のプロセスに使い回されていても、無関係なプロセスを止めないため"""
-    # 古い形式の run.json は PID だけの整数。起動した時刻は照合できないので、コマンドラインだけで見分ける
-    e = e if isinstance(e, dict) else {"pid": e, "lstart": None}
+    # 古い形式の run.json は PID だけの整数。起動した時刻は照合できないので、計測はコマンドラインの便のフォルダで見分ける。
+    # caffeinate はコマンドラインに便の手がかりが無く、利用者の別の caffeinate と区別できないので、照合できないものとして止めない
+    if not isinstance(e, dict):
+        if kind == "caffeinate":
+            return False
+        e = {"pid": e, "lstart": None}
     try:
         os.kill(e["pid"], 0)
     except OSError:
@@ -62,8 +66,14 @@ def _write_json(path, obj):
 def latest():
     if not os.path.isdir(DATA_ROOT):
         return None
+    # 最後に計測を始めた便を選ぶ。meta.json は stop でも書くので、更新時刻では選ばない
+    def started(x):
+        try:
+            return max(ss["start"] for ss in json.load(open(os.path.join(DATA_ROOT, x, "meta.json"))).get("sessions") or [{"start": 0}])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
     ds = [x for x in os.listdir(DATA_ROOT) if os.path.exists(os.path.join(DATA_ROOT, x, "meta.json"))]
-    return max(ds, key=lambda x: os.path.getmtime(os.path.join(DATA_ROOT, x, "meta.json"))) if ds else None
+    return max(ds, key=started) if ds else None
 
 
 def _kill(kind, e):

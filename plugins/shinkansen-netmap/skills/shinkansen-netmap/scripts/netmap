@@ -12,7 +12,8 @@ timetable.json（便のフォルダに置く）の形式:
               "stops": [{"name": "東京", "dep": "06:00"},
                         {"name": "品川", "arr": "06:07", "dep": "06:08"},
                         {"name": "新大阪", "arr": "08:27"}]}]}
-  - 駅名は netmap prepare が出す線路の駅に合わせる。停車した駅だけを書く
+  - 駅名は netmap prepare が出す線路の駅（東海道・山陽新幹線の、のぞみの停車駅）に合わせる。停車した駅だけを書く。
+    ひかり・こだまにしか止まらない駅は書けない
   - 遅れた時は actual_arr / actual_dep（HH:MM か HH:MM:SS）を足すと、そちらを使う
   - 回線の条件が他の便と違う便（速度制限がかかっていた等）は exclude に理由を書く。地図と表には出し、会議の段階の判定には使わない
 """
@@ -45,7 +46,7 @@ def main():
 
     p = sub.add_parser("build", help="地図のページを組み立てる", formatter_class=argparse.RawDescriptionHelpFormatter,
                        description="便のフォルダのログと timetable.json から、地図のページ（単一の HTML）と model.json を作る。"
-                                   "出力: 便ごとの走行中の疎通・会議の段階ごとの分・作業の判定と、件数の検算" + TIMETABLE_HELP)
+                                   "出力: 便ごとの走行中の疎通・会議の段階ごとの分と、時刻表と記録の範囲のずれ・1 秒の ping が無い分の注意" + TIMETABLE_HELP)
     p.add_argument("names", nargs="+", help="使う便のフォルダの名前。複数を重ねられる")
     p.add_argument("--out", required=True, help="HTML の出力先。model.json は同じフォルダに書く")
     p.add_argument("--thresholds", help="判定の基準の JSON。省くと同梱の thresholds.json")
@@ -87,6 +88,16 @@ def main():
             cmd_plan(a)
     except ActionError as e:
         fail(e)
+    except (ValueError, KeyError, TypeError, OSError) as e:
+        # 書式の違う引数や壊れた JSON でも、Python のエラーの羅列ではなく次に取れる手段を返す
+        fail(ActionError(f"netmap {a.cmd} を実行する", f"入力を読めなかった（{type(e).__name__}: {e}）",
+                         ["時刻は HH:MM、便の名前と駅名は --help のとおりに書いているか確かめる",
+                          "timetable.json・thresholds.json・model.json が壊れていないか、形式が --help のとおりかを確かめる"]))
+
+
+def secs(hhmmss):
+    h, m, s = (list(map(int, hhmmss.split(":"))) + [0])[:3]
+    return h * 3600 + m * 60 + s
 
 
 def cmd_build(a):
@@ -106,9 +117,20 @@ def cmd_build(a):
         out(f"{t['label']}（{t['date']}）: 観測 {t['observed'] or 'なし'}・乗車時間の {t['coverage']:.0%}")
         out(f"  走行中の疎通 {p['n']} 回中 不通 {p['fail']}・遅い {p['slow']}・停車中 {p['dwell_n']} 回")
         out(f"  会議の段階（走行中 {t['work']['minutes']} 分）: " + "・".join(f"{lv[int(k)]} {v}" for k, v in c.items() if k != "None") + f"・判定できず {c['None']}")
-        out(f"  検算: 1km ごとの回数の合計 {sum(b['n'] for b in t['bins'])} = 走行中の疎通 {p['n']}")
-        if not model["ping_from"]:
-            out("  注意: 1 秒の ping が無い。音声会議以上は確かめられないので「軽い Web・チャットまで」として数えている")
+        if t["exclude"]:
+            out(f"  会議の判定から外した: {t['exclude']}")
+        # 記録の範囲が時刻表の乗車時間より大きく内側にあれば、時刻表のずれか、計測の始め忘れ・止め早めを疑う
+        if t["observed"]:
+            w0, w1 = (secs(x) for x in t["window"])
+            o0, o1 = (secs(x) for x in t["observed"])
+            if o0 - w0 > 300 or w1 - o1 > 300:
+                out(f"  注意: 記録 {t['observed'][0]}〜{t['observed'][1]} が乗車時間 {t['window'][0]}〜{t['window'][1]} より 5 分以上内側にある。"
+                    "時刻表の日付・時刻のずれか、計測の始め忘れ・止め早めかを確かめる")
+        coarse = sum(m["coarse"] for m in t["mins"])
+        if coarse:
+            out(f"  注意: 1 秒の ping が無い分が {coarse} 分ある。その分は音声会議以上を確かめられないので「{lv[1]}」として数えている")
+    if model["skipped_rows"]:
+        out(f"注意: 値を読めなかったログの行を {model['skipped_rows']} 行飛ばした")
     out(f"書いた: {a.out}")
 
 
